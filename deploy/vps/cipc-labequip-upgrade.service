@@ -9,7 +9,7 @@ Type=oneshot
 TimeoutStartSec=15min
 User=root
 WorkingDirectory=/opt/cipc-labequip/current
-Environment=UPDATE_REPOSITORY=fluter1604191276/CIPC-LabEquip-Hub-Public
+Environment=UPDATE_REPOSITORY=fluterain/CIPC-LabEquip-Hub-Public
 Environment=UPDATE_BASE_DIR=/opt/cipc-labequip
 Environment=UPDATE_CURRENT_LINK=/opt/cipc-labequip/current
 Environment=UPDATE_RELEASES_DIR=/opt/cipc-labequip/releases

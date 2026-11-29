@@ -16,7 +16,7 @@ function fixture(t, { symlink = false, fail = "" } = {}) {
   if (symlink) fs.symlinkSync(previous, current);
   const state = join(root, "data", "upgrade"); fs.mkdirSync(state, { recursive: true });
   const env = { UPDATE_BASE_DIR: root, UPDATE_REQUEST_FILE: join(state, "request.json"), UPDATE_STATUS_FILE: join(state, "status.json"), UPDATE_SERVICE_USER: "test-user", UPDATE_SERVICE_GROUP: "test-group", DATA_FILE: join(root, "db.sqlite"), BACKUP_DIR: join(root, "backups") };
-  const request = { id: "test-request", version: "2.0.0", tagName: "v2.0.0", repository: "fluter1604191276/CIPC-LabEquip-Hub-Public", commitSha: sha };
+  const request = { id: "test-request", version: "2.0.0", tagName: "v2.0.0", repository: "fluterain/CIPC-LabEquip-Hub-Public", commitSha: sha };
   fs.writeFileSync(env.UPDATE_REQUEST_FILE, JSON.stringify(request));
   const commands = [], ownership = [], services = { api: true, web: true };
   let failed = false;

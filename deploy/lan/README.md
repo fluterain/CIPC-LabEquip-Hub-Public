@@ -31,7 +31,7 @@
 
 ```bash
 curl --fail --location --retry 3 --connect-timeout 10 \
-  https://raw.githubusercontent.com/fluter1604191276/CIPC-LabEquip-Hub-Public/v1.4.14/scripts/upgrade-lan-from-v1.3.sh \
+  https://raw.githubusercontent.com/fluterain/CIPC-LabEquip-Hub-Public/v1.4.14/scripts/upgrade-lan-from-v1.3.sh \
   -o /tmp/upgrade-lan-from-v1.4.14.sh && \
 sudo bash /tmp/upgrade-lan-from-v1.4.14.sh v1.4.14
 ```

@@ -38,7 +38,7 @@ pnpm check
 不要直接使用会变化的开发分支。正式标签发布后执行；在标签尚未创建时，先使用老师指定的验收分支：
 
 ```bash
-git clone --branch v1.3.0 --depth 1 https://github.com/fluter1604191276/CIPC-LabEquip-Hub-Public.git /opt/cipc-labequip/source
+git clone --branch v1.3.0 --depth 1 https://github.com/fluterain/CIPC-LabEquip-Hub-Public.git /opt/cipc-labequip/source
 sudo mkdir -p /opt/cipc-labequip/current
 sudo rsync -a --delete /opt/cipc-labequip/source/ /opt/cipc-labequip/current/
 cd /opt/cipc-labequip/current
@@ -272,7 +272,7 @@ sudo test -f /var/lib/cipc-labequip/data/production.sqlite && echo "数据库文
 
 ```bash
 curl --fail --location --retry 3 --connect-timeout 10 \
-  https://raw.githubusercontent.com/fluter1604191276/CIPC-LabEquip-Hub-Public/v1.4.14/scripts/upgrade-lan-from-v1.3.sh \
+  https://raw.githubusercontent.com/fluterain/CIPC-LabEquip-Hub-Public/v1.4.14/scripts/upgrade-lan-from-v1.3.sh \
   -o /tmp/upgrade-lan-from-v1.4.14.sh && \
 sudo bash /tmp/upgrade-lan-from-v1.4.14.sh v1.4.14
 ```

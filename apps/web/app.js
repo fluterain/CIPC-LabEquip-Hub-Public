@@ -1033,7 +1033,7 @@ function renderUpdateCenter() {
   const manualTag = updateInfo?.tagName || `v${manualVersion}`;
   if (manualVersion && /^v?\d+\.\d+\.\d+$/.test(manualTag) && manualTag.replace(/^v/, "") === manualVersion) {
     manualCommand.textContent = `VERSION=${manualTag}
-curl -fL --retry 3 "https://raw.githubusercontent.com/fluter1604191276/CIPC-LabEquip-Hub-Public/$VERSION/scripts/upgrade-lan-from-v1.3.sh" -o /tmp/upgrade-lan-from-v1.3.sh &&
+curl -fL --retry 3 "https://raw.githubusercontent.com/fluterain/CIPC-LabEquip-Hub-Public/$VERSION/scripts/upgrade-lan-from-v1.3.sh" -o /tmp/upgrade-lan-from-v1.3.sh &&
 sudo bash /tmp/upgrade-lan-from-v1.3.sh "$VERSION"`;
     manualCopy.disabled = false;
   } else {

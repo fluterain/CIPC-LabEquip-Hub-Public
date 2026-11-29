@@ -34,7 +34,7 @@ NODE="${UPDATE_NODE:-$NODE}"
 export UPDATE_NODE="$NODE"
 export UPDATE_BASE_DIR="${UPDATE_BASE_DIR:-${LABEQUIP_ROOT:-/opt/cipc-labequip}}"
 export UPDATE_REQUEST_FILE="${UPDATE_REQUEST_FILE:-/var/lib/cipc-labequip/data/upgrade/request.json}"
-export UPDATE_REPOSITORY="${UPDATE_REPOSITORY:-fluter1604191276/CIPC-LabEquip-Hub-Public}"
+export UPDATE_REPOSITORY="${UPDATE_REPOSITORY:-fluterain/CIPC-LabEquip-Hub-Public}"
 [[ "$UPDATE_REPOSITORY" =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ ]] || { echo "UPDATE_REPOSITORY 格式无效" >&2; exit 2; }
 
 STATE_DIR="$(dirname "$UPDATE_REQUEST_FILE")"

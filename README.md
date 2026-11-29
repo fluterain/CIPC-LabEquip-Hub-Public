@@ -104,7 +104,7 @@ sudo usermod -aG docker "$USER"
 sudo install -d -m 0755 -o "$USER" -g "$USER" /opt/cipc-labequip
 
 git clone --branch v1.4.14 --depth 1 \
-  https://github.com/fluter1604191276/CIPC-LabEquip-Hub-Public.git \
+  https://github.com/fluterain/CIPC-LabEquip-Hub-Public.git \
   /opt/cipc-labequip/current
 
 cd /opt/cipc-labequip/current

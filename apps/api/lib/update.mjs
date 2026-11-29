@@ -49,7 +49,7 @@ function githubUrl(repository, suffix) {
 }
 
 export function createUpdateManager({
-  repository = process.env.UPDATE_REPOSITORY || "fluter1604191276/CIPC-LabEquip-Hub-Public",
+  repository = process.env.UPDATE_REPOSITORY || "fluterain/CIPC-LabEquip-Hub-Public",
   currentVersion = "0.0.0",
   requestFile = process.env.UPDATE_REQUEST_FILE || "apps/api/data/upgrade/request.json",
   statusFile = process.env.UPDATE_STATUS_FILE || "apps/api/data/upgrade/status.json",
