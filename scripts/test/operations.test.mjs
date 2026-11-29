@@ -138,7 +138,7 @@ test("checks database integrity, backup freshness, disk capacity, and scheduled 
     assert.match(apiServiceUnit, /^Environment=TRUST_PROXY=true$/m);
     assert.match(upgradeServiceUnit, /^ExecStart=\/usr\/bin\/flock -n \/var\/lib\/cipc-labequip\/data\/upgrade\/\.agent\.flock \/usr\/bin\/node \/opt\/cipc-labequip\/current\/scripts\/upgrade-agent\.mjs --once --flock-held$/m);
     assert.match(upgradeServiceUnit, /^TimeoutStartSec=15min$/m);
-    assert.match(upgradeServiceUnit, /^Environment=UPDATE_REPOSITORY=fluter1604191276\/CIPC-LabEquip-Hub-Public$/m);
+    assert.match(upgradeServiceUnit, /^Environment=UPDATE_REPOSITORY=fluterain\/CIPC-LabEquip-Hub-Public$/m);
     assert.match(upgradePathUnit, /^PathExists=\/var\/lib\/cipc-labequip\/data\/upgrade\/request\.json$/m);
     assert.match(manualUpgradeScript, /flock -n 9/);
     assert.match(manualUpgradeScript, /STATE_DIR\/\.agent\.flock/);

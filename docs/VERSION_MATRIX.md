@@ -13,7 +13,7 @@
 
 ```bash
 git clone --branch v1.4.14 --depth 1 \\
-  https://github.com/fluter1604191276/CIPC-LabEquip-Hub-Public.git \\
+  https://github.com/fluterain/CIPC-LabEquip-Hub-Public.git \\
   /opt/cipc-labequip/current
 ```
 

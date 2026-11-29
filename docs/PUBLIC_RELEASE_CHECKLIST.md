@@ -4,7 +4,7 @@
 
 ## 当前结论
 
-内部历史仓库 `fluter1604191276/CIPC-LabEquip-Hub` 保持 Private。公开发布使用独立的干净历史仓库 `fluter1604191276/CIPC-LabEquip-Hub-Public`，避免暴露旧提交中的人员和域名信息。
+内部历史仓库 `fluterain/CIPC-LabEquip-Hub` 保持 Private。公开发布使用独立的干净历史仓库 `fluterain/CIPC-LabEquip-Hub-Public`，避免暴露旧提交中的人员和域名信息。
 
 旧 Git 历史中存在过真实账号、人员姓名和实际部署域名。当前工作区已脱敏，但直接把原仓库改成 Public 仍会公开这些历史对象。
 

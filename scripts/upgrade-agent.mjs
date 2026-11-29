@@ -31,7 +31,7 @@ export function resolveServiceIdentity(user, group, execute = command) {
 // Narrow I/O seams let fault tests use temporary files and fake service commands.
 export function createUpgradeAgent({ env = process.env, command: execute = command, fileSystem = {}, fetchImpl = globalThis.fetch, downloadRelease: downloadOverride, assertHealthy: healthOverride } = {}) {
   const { chmodSync, chownSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } = { ...fs, ...fileSystem };
-  const repository = env.UPDATE_REPOSITORY || "fluter1604191276/CIPC-LabEquip-Hub-Public";
+  const repository = env.UPDATE_REPOSITORY || "fluterain/CIPC-LabEquip-Hub-Public";
   if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) throw new Error("UPDATE_REPOSITORY 格式无效");
   const baseDirectory = resolve(env.UPDATE_BASE_DIR || "/opt/cipc-labequip");
   const currentLink = resolve(env.UPDATE_CURRENT_LINK || join(baseDirectory, "current"));

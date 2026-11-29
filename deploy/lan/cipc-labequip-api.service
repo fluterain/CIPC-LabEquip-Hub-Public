@@ -18,7 +18,7 @@ Environment=BACKUP_DIR=/var/lib/cipc-labequip/backups
 Environment=BACKUP_RETENTION=14
 Environment=APP_VERSION=1.4.14
 Environment=UPDATE_ENABLED=true
-Environment=UPDATE_REPOSITORY=fluter1604191276/CIPC-LabEquip-Hub-Public
+Environment=UPDATE_REPOSITORY=fluterain/CIPC-LabEquip-Hub-Public
 Environment=UPDATE_REQUEST_FILE=/var/lib/cipc-labequip/data/upgrade/request.json
 Environment=UPDATE_STATUS_FILE=/var/lib/cipc-labequip/data/upgrade/status.json
 ExecStart=/usr/bin/node apps/api/server.mjs
