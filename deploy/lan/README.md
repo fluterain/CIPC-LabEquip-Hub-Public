@@ -33,7 +33,7 @@
 curl --fail --location --retry 3 --connect-timeout 10 \
   https://raw.githubusercontent.com/fluterain/CIPC-LabEquip-Hub-Public/v1.4.14/scripts/upgrade-lan-from-v1.3.sh \
   -o /tmp/upgrade-lan-from-v1.4.14.sh && \
-sudo bash /tmp/upgrade-lan-from-v1.4.14.sh v1.4.14
+sudo env UPDATE_REPOSITORY=fluterain/CIPC-LabEquip-Hub-Public bash /tmp/upgrade-lan-from-v1.4.14.sh v1.4.14
 ```
 
 执行前确认当前 API 正常、服务器可访问 GitHub，并安排维护窗口；不要在升级期间重复执行。脚本会自动创建数据库一致性备份、校验 v1.4.14、运行候选检查、切换代码并重启服务。它只自动回滚代码 release，不自动回滚数据库；备份位于 `/var/lib/cipc-labequip/backups`。完整验收与失败处理见根目录 [发布、迁移与部署流程](../../docs/RELEASE_AND_MIGRATION.md#upgrade-v1-4-14)。

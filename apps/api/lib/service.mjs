@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import { hashPassword, INITIAL_PASSWORD } from "./database.mjs";
+import { parseAttendanceRecords, parseRosterRecords } from "./spreadsheet.mjs";
 
 const equipmentStatuses = new Set(["available", "maintenance", "disabled", "retired"]);
 const editableEquipmentFields = new Set(["name", "code", "metric", "laboratoryId", "owner", "status"]);
@@ -8,7 +9,8 @@ const creatableUserRoles = new Set(["admin", "member"]);
 const maintenanceTypes = new Set(["repair", "maintenance"]);
 const maintenanceStatuses = new Set(["open", "in_progress", "completed"]);
 const procurementStatuses = new Set(["pending", "accepted", "rejected"]);
-const auditEntityTypes = new Set(["equipment", "reservation", "room_reservation", "maintenance_record", "procurement_record", "user", "meeting_room", "laboratory", "system"]);
+const attendanceCategories = new Set(["attendance_pass", "card_pass", "auth_fail", "device_alert", "device_ops", "exit_button", "door_event"]);
+const auditEntityTypes = new Set(["equipment", "reservation", "room_reservation", "maintenance_record", "procurement_record", "user", "meeting_room", "laboratory", "system", "attendance_import", "attendance_roster"]);
 const statusLabels = {
   available: "可用",
   maintenance: "维修中",
@@ -182,6 +184,21 @@ function mapUser(row) {
   };
 }
 
+function splitAdvisorNames(value) {
+  return String(value || "")
+    .split(/[/／、,，;；]+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+function rosterMatchesAdvisor(item, advisorNameOrId, actorId = null) {
+  if (actorId && item.advisorUserId && item.advisorUserId === actorId) return true;
+  const target = String(advisorNameOrId || "").trim();
+  if (!target) return false;
+  if (item.advisorUserId === target || item.advisorName === target) return true;
+  return splitAdvisorNames(item.advisorName).includes(target);
+}
+
 function mapEquipment(row) {
   return {
     id: row.id,
@@ -312,6 +329,131 @@ function mapProcurementRecord(row) {
     createdAt: row.created_at,
     updatedAt: row.updated_at
   };
+}
+
+function mapAttendanceImport(row) {
+  return {
+    id: row.id,
+    fileName: row.file_name,
+    sheetName: row.sheet_name,
+    sourceLabel: row.source_label,
+    totalRows: Number(row.total_rows || 0),
+    insertedRows: Number(row.inserted_rows || 0),
+    duplicateRows: Number(row.duplicate_rows || 0),
+    skippedRows: Number(row.skipped_rows || 0),
+    dateFrom: row.date_from || "",
+    dateTo: row.date_to || "",
+    uploadedByUserId: row.uploaded_by_user_id || null,
+    uploadedByName: row.uploaded_by_name || "",
+    createdAt: row.created_at
+  };
+}
+
+function mapAttendanceEvent(row) {
+  return {
+    id: row.id,
+    importId: row.import_id || null,
+    sourceLabel: row.source_label,
+    employeeNo: row.employee_no,
+    personName: row.person_name,
+    cardNo: row.card_no,
+    majorType: row.major_type,
+    minorType: row.minor_type,
+    category: row.category,
+    eventTime: row.event_time,
+    eventDate: row.event_date,
+    eventHour: Number(row.event_hour),
+    eventTs: Number(row.event_ts),
+    remoteHost: row.remote_host,
+    doorNo: row.door_no,
+    readerNo: row.reader_no,
+    direction: row.direction,
+    attendanceState: row.attendance_state,
+    serialNo: row.serial_no
+  };
+}
+
+function mapAttendanceRoster(row) {
+  return {
+    id: row.id,
+    studentName: row.student_name,
+    studentNo: row.student_no || "",
+    employeeNo: row.employee_no || "",
+    advisorName: row.advisor_name || "",
+    advisorUserId: row.advisor_user_id || null,
+    advisorUsername: row.advisor_username || null,
+    degreeLevel: row.degree_level || "硕士",
+    active: Boolean(row.is_active),
+    notes: row.notes || "",
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function enumerateDateRange(dateFrom, dateTo, maxDays = 186) {
+  if (!dateFrom || !dateTo || dateFrom > dateTo) return [];
+  const start = new Date(`${dateFrom}T12:00:00Z`);
+  const end = new Date(`${dateTo}T12:00:00Z`);
+  if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime())) return [];
+  const days = [];
+  const cursor = new Date(start);
+  while (cursor <= end && days.length < maxDays) {
+    days.push(cursor.toISOString().slice(0, 10));
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
+  return days;
+}
+
+function monthBounds(yearMonth) {
+  const match = /^(\d{4})-(\d{2})$/.exec(String(yearMonth || "").trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  if (month < 1 || month > 12) return null;
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const mm = String(month).padStart(2, "0");
+  return { dateFrom: `${year}-${mm}-01`, dateTo: `${year}-${mm}-${String(lastDay).padStart(2, "0")}` };
+}
+
+function isTestAttendanceRow(row) {
+  const name = String(row.person_name || "").trim();
+  if (!name) return false;
+  return name === "测试" || /^测试\d*$/.test(name) || /^test\d*$/i.test(name);
+}
+
+function collapseAttendanceBursts(passRows, windowMs = 60_000) {
+  const sorted = [...passRows].sort((a, b) => a.event_ts - b.event_ts || String(a.id).localeCompare(String(b.id)));
+  const lastByPerson = new Map();
+  const effective = [];
+  let collapsedCount = 0;
+
+  for (const row of sorted) {
+    const key = row.person_name ? `${row.employee_no}|${row.person_name}` : row.employee_no || row.card_no || row.id;
+    const prev = lastByPerson.get(key);
+    if (prev && row.event_ts - prev.event_ts <= windowMs) {
+      collapsedCount += 1;
+      if (prev.attendance_state === "未定义" && row.attendance_state && row.attendance_state !== "未定义") {
+        prev.attendance_state = row.attendance_state;
+      }
+      continue;
+    }
+    const copy = { ...row };
+    lastByPerson.set(key, copy);
+    effective.push(copy);
+  }
+  return { effective, collapsedCount };
+}
+
+function subtractDaysIso(dateStr, days) {
+  const parsed = new Date(`${dateStr}T12:00:00Z`);
+  if (!Number.isFinite(parsed.getTime())) return dateStr;
+  parsed.setUTCDate(parsed.getUTCDate() - days);
+  return parsed.toISOString().slice(0, 10);
+}
+
+function durationHours(startAt, endAt) {
+  const ms = Date.parse(endAt) - Date.parse(startAt);
+  return Number.isFinite(ms) && ms > 0 ? ms / 3_600_000 : 0;
 }
 
 function sanitizeAuditSummary(value) {
@@ -1375,6 +1517,1032 @@ export function createService(database) {
         writeAudit({ actor, entityType: "reservation", entityId: reservationId, action: "reservation.cancel", summary: { equipmentId: reservation.equipment_id } });
         return mapReservation(updated);
       });
+    },
+
+    listAttendanceImports() {
+      return database.prepare("SELECT * FROM attendance_imports ORDER BY created_at DESC, id DESC").all().map(mapAttendanceImport);
+    },
+
+    importAttendance(input, actor) {
+      const fileName = requiredText(input.fileName, "文件名", 200);
+      const sourceLabel = typeof input.sourceLabel === "string" && input.sourceLabel.trim()
+        ? input.sourceLabel.trim().slice(0, 80)
+        : "主门禁 · 1号门";
+      const base64 = typeof input.contentBase64 === "string" ? input.contentBase64.trim() : "";
+      if (!base64) throw new AppError(400, "VALIDATION_ERROR", "上传文件内容不能为空");
+      if (base64.length > 14_000_000) throw new AppError(413, "PAYLOAD_TOO_LARGE", "考勤表格文件不能超过 10 MB");
+      const buffer = Buffer.from(base64, "base64");
+      if (!buffer.length) throw new AppError(400, "VALIDATION_ERROR", "上传文件内容解码失败");
+
+      let parsed;
+      try {
+        parsed = parseAttendanceRecords(buffer, fileName);
+      } catch (error) {
+        throw new AppError(400, "INVALID_SPREADSHEET", error.message || "考勤表格解析失败");
+      }
+
+      const importId = randomUUID();
+      const nowIso = new Date().toISOString();
+      const dates = parsed.records.map((item) => item.eventDate).sort();
+      const dateFrom = dates[0] || "";
+      const dateTo = dates[dates.length - 1] || "";
+
+      return transaction(() => {
+        database.prepare(`
+          INSERT INTO attendance_imports (
+            id, file_name, sheet_name, source_label, total_rows, inserted_rows, duplicate_rows, skipped_rows,
+            date_from, date_to, uploaded_by_user_id, uploaded_by_name, created_at
+          ) VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)
+        `).run(
+          importId, fileName, parsed.sheetName || "", sourceLabel, parsed.records.length, parsed.skippedInvalid,
+          dateFrom, dateTo, actor?.id || null, actor?.displayName || "", nowIso
+        );
+
+        const insertEvent = database.prepare(`
+          INSERT OR IGNORE INTO attendance_events (
+            id, import_id, source_label, dedupe_key, employee_no, person_name, card_no,
+            major_type, minor_type, category, event_time, event_date, event_hour, event_ts,
+            remote_host, door_no, reader_no, direction, attendance_state, serial_no, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+
+        let insertedRows = 0;
+        let duplicateRows = 0;
+        let passCount = 0;
+        let alertCount = 0;
+        const people = new Set();
+
+        for (const item of parsed.records) {
+          const dedupeSeed = item.serialNo
+            ? `${sourceLabel}|s:${item.serialNo}|${item.eventTime}|${item.minorType}`
+            : `${sourceLabel}|${item.eventTime}|${item.minorType}|${item.employeeNo}|${item.personName}|${item.cardNo}|${item.doorNo}`;
+          const dedupeKey = createHash("sha256").update(dedupeSeed).digest("hex");
+          const result = insertEvent.run(
+            randomUUID(), importId, sourceLabel, dedupeKey, item.employeeNo, item.personName, item.cardNo,
+            item.majorType, item.minorType, item.category, item.eventTime, item.eventDate, item.eventHour, item.eventTs,
+            item.remoteHost, item.doorNo, item.readerNo, item.direction, item.attendanceState, item.serialNo, nowIso
+          );
+          if (result.changes > 0) insertedRows += 1;
+          else duplicateRows += 1;
+          if (item.category === "attendance_pass") {
+            passCount += 1;
+            if (item.personName) people.add(item.personName);
+          } else if (item.category === "device_alert") {
+            alertCount += 1;
+          }
+        }
+
+        database.prepare("UPDATE attendance_imports SET inserted_rows = ?, duplicate_rows = ? WHERE id = ?")
+          .run(insertedRows, duplicateRows, importId);
+
+        const importRecord = mapAttendanceImport(database.prepare("SELECT * FROM attendance_imports WHERE id = ?").get(importId));
+        writeAudit({
+          actor,
+          entityType: "attendance_import",
+          entityId: importId,
+          action: "attendance.import",
+          summary: { fileName, sourceLabel, totalRows: parsed.records.length, insertedRows, duplicateRows, dateFrom, dateTo }
+        });
+        return { importRecord, passCount, alertCount, uniquePeopleCount: people.size };
+      });
+    },
+
+    deleteAttendanceImport(importId, actor) {
+      const id = requiredText(importId, "导入批次");
+      return transaction(() => {
+        const existing = database.prepare("SELECT * FROM attendance_imports WHERE id = ?").get(id);
+        if (!existing) throw new AppError(404, "ATTENDANCE_IMPORT_NOT_FOUND", "没有找到对应考勤导入批次");
+        const eventCount = database.prepare("SELECT COUNT(*) AS count FROM attendance_events WHERE import_id = ?").get(id).count;
+        database.prepare("DELETE FROM attendance_imports WHERE id = ?").run(id);
+        writeAudit({
+          actor,
+          entityType: "attendance_import",
+          entityId: id,
+          action: "attendance.import_delete",
+          summary: { fileName: existing.file_name, sourceLabel: existing.source_label, deletedEvents: eventCount }
+        });
+        return { deleted: true, id, deletedEvents: eventCount };
+      });
+    },
+
+    getAttendanceSummary(filters = {}) {
+      const dateFrom = optionalDate(filters.dateFrom, "开始日期");
+      const dateTo = optionalDate(filters.dateTo, "结束日期");
+      if (dateFrom && dateTo && dateFrom > dateTo) throw new AppError(400, "VALIDATION_ERROR", "开始日期不能晚于结束日期");
+      const query = String(filters.query || "").trim().toLowerCase();
+      const sourceLabel = String(filters.sourceLabel || "").trim();
+      const dedupe = filters.dedupe !== false && filters.dedupe !== "false";
+      const excludeTest = filters.excludeTest !== false && filters.excludeTest !== "false";
+
+      const clauses = [];
+      const values = [];
+      if (dateFrom) { clauses.push("event_date >= ?"); values.push(dateFrom); }
+      if (dateTo) { clauses.push("event_date <= ?"); values.push(dateTo); }
+      if (sourceLabel) { clauses.push("source_label = ?"); values.push(sourceLabel); }
+      const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+
+      const rawRows = database.prepare(`SELECT * FROM attendance_events ${where} ORDER BY event_ts ASC, id ASC`).all(...values);
+      const sources = database.prepare("SELECT DISTINCT source_label FROM attendance_events ORDER BY source_label").all().map((row) => row.source_label);
+      const bounds = database.prepare("SELECT MIN(event_date) AS min_date, MAX(event_date) AS max_date FROM attendance_events").get();
+      const latestImport = database.prepare("SELECT created_at FROM attendance_imports ORDER BY created_at DESC LIMIT 1").get();
+
+      const filteredRows = rawRows.filter((row) => {
+        if (excludeTest && isTestAttendanceRow(row)) return false;
+        if (query) {
+          const matched = [row.person_name, row.employee_no, row.card_no, row.minor_type].some((field) => String(field || "").toLowerCase().includes(query));
+          if (!matched) return false;
+        }
+        return true;
+      });
+
+      const rawPassRows = filteredRows.filter((row) => row.category === "attendance_pass");
+      const { effective: effectivePassRows, collapsedCount } = dedupe
+        ? collapseAttendanceBursts(rawPassRows, 60_000)
+        : { effective: rawPassRows, collapsedCount: 0 };
+
+      const cardPassRows = filteredRows.filter((row) => row.category === "card_pass");
+      const authFailRows = filteredRows.filter((row) => row.category === "auth_fail");
+      const alertRows = filteredRows.filter((row) => row.category === "device_alert");
+      const exitButtonRows = filteredRows.filter((row) => row.category === "exit_button");
+
+      const hourlyCounts = Array.from({ length: 24 }, (_, hour) => ({ hour, count: 0 }));
+      const dailyMap = new Map();
+      const ensureDay = (date) => {
+        if (!dailyMap.has(date)) {
+          dailyMap.set(date, { date, people: new Set(), effectivePunches: 0, cardPasses: 0, authFails: 0, alerts: 0, lateNight: 0 });
+        }
+        return dailyMap.get(date);
+      };
+
+      const personMap = new Map();
+      const dayPersonMap = new Map();
+      let workInCount = 0;
+      let workOutCount = 0;
+      let undefinedStateCount = 0;
+      let lateNightPunches = 0;
+
+      for (const row of effectivePassRows) {
+        hourlyCounts[row.event_hour].count += 1;
+        const day = ensureDay(row.event_date);
+        const personKey = row.person_name ? `${row.employee_no || ""}|${row.person_name}` : (row.employee_no || "未命名");
+        day.people.add(personKey);
+        day.effectivePunches += 1;
+
+        const isLateNight = row.event_hour >= 22 || row.event_hour < 6;
+        if (isLateNight) {
+          lateNightPunches += 1;
+          day.lateNight += 1;
+        }
+        if (row.attendance_state === "上班") workInCount += 1;
+        else if (row.attendance_state === "下班") workOutCount += 1;
+        else undefinedStateCount += 1;
+
+        const clock = row.event_time.slice(11, 16);
+        if (!personMap.has(personKey)) {
+          personMap.set(personKey, {
+            personKey,
+            employeeNo: row.employee_no || "—",
+            personName: row.person_name || `工号 ${row.employee_no}`,
+            days: new Set(),
+            effectivePunches: 0,
+            workInCount: 0,
+            workOutCount: 0,
+            lateNightCount: 0,
+            earliestClock: clock,
+            latestClock: clock,
+            lastSeen: row.event_time
+          });
+        }
+        const p = personMap.get(personKey);
+        p.days.add(row.event_date);
+        p.effectivePunches += 1;
+        if (row.attendance_state === "上班") p.workInCount += 1;
+        if (row.attendance_state === "下班") p.workOutCount += 1;
+        if (isLateNight) p.lateNightCount += 1;
+        if (clock < p.earliestClock) p.earliestClock = clock;
+        if (clock > p.latestClock) p.latestClock = clock;
+        if (row.event_time > p.lastSeen) p.lastSeen = row.event_time;
+
+        const dpKey = `${row.event_date}|${personKey}`;
+        if (!dayPersonMap.has(dpKey)) {
+          dayPersonMap.set(dpKey, {
+            date: row.event_date,
+            employeeNo: row.employee_no || "—",
+            personName: row.person_name || `工号 ${row.employee_no}`,
+            firstTs: row.event_ts,
+            lastTs: row.event_ts,
+            firstTime: row.event_time.slice(11, 19),
+            lastTime: row.event_time.slice(11, 19),
+            punchCount: 0,
+            states: new Set(),
+            isLateNight: false
+          });
+        }
+        const dp = dayPersonMap.get(dpKey);
+        dp.punchCount += 1;
+        if (row.event_ts < dp.firstTs) { dp.firstTs = row.event_ts; dp.firstTime = row.event_time.slice(11, 19); }
+        if (row.event_ts > dp.lastTs) { dp.lastTs = row.event_ts; dp.lastTime = row.event_time.slice(11, 19); }
+        if (row.attendance_state && row.attendance_state !== "未定义") dp.states.add(row.attendance_state);
+        if (isLateNight) dp.isLateNight = true;
+      }
+
+      for (const row of cardPassRows) ensureDay(row.event_date).cardPasses += 1;
+      for (const row of authFailRows) ensureDay(row.event_date).authFails += 1;
+      for (const row of alertRows) ensureDay(row.event_date).alerts += 1;
+
+      const spanByPerson = new Map();
+      const dailyPersonDetails = [...dayPersonMap.values()]
+        .map((item) => {
+          const spanHours = Number(((item.lastTs - item.firstTs) / 3_600_000).toFixed(1));
+          const key = `${item.employeeNo === "—" ? "" : item.employeeNo}|${item.personName}`;
+          if (!spanByPerson.has(key)) spanByPerson.set(key, []);
+          spanByPerson.get(key).push(spanHours);
+          return {
+            date: item.date,
+            employeeNo: item.employeeNo,
+            personName: item.personName,
+            firstTime: item.firstTime,
+            lastTime: item.lastTime,
+            punchCount: item.punchCount,
+            spanHours,
+            states: [...item.states],
+            isLateNight: item.isLateNight
+          };
+        })
+        .sort((a, b) => b.date.localeCompare(a.date) || a.firstTime.localeCompare(b.firstTime))
+        .slice(0, 300);
+
+      const personSummary = [...personMap.values()]
+        .map((item) => {
+          const spans = spanByPerson.get(item.personKey) || [];
+          const avgSpanHours = spans.length ? Number((spans.reduce((acc, v) => acc + v, 0) / spans.length).toFixed(1)) : 0;
+          return {
+            personKey: item.personKey,
+            employeeNo: item.employeeNo,
+            personName: item.personName,
+            activeDays: item.days.size,
+            effectivePunches: item.effectivePunches,
+            workInCount: item.workInCount,
+            workOutCount: item.workOutCount,
+            lateNightCount: item.lateNightCount,
+            earliestClock: item.earliestClock,
+            latestClock: item.latestClock,
+            avgSpanHours,
+            lastSeen: item.lastSeen
+          };
+        })
+        .sort((a, b) => b.activeDays - a.activeDays || b.effectivePunches - a.effectivePunches || a.personName.localeCompare(b.personName));
+
+      const dailyTrend = [...dailyMap.values()]
+        .sort((a, b) => a.date.localeCompare(b.date))
+        .map((day) => ({
+          date: day.date,
+          activePeople: day.people.size,
+          effectivePunches: day.effectivePunches,
+          cardPasses: day.cardPasses,
+          authFails: day.authFails,
+          alerts: day.alerts,
+          lateNight: day.lateNight
+        }));
+
+      const totalEffective = effectivePassRows.length;
+      const bandSpecs = [
+        { key: "morning", label: "上午 06-12", match: (h) => h >= 6 && h < 12 },
+        { key: "afternoon", label: "下午 12-18", match: (h) => h >= 12 && h < 18 },
+        { key: "evening", label: "晚间 18-22", match: (h) => h >= 18 && h < 22 },
+        { key: "night", label: "深夜 22-06", match: (h) => h >= 22 || h < 6 }
+      ];
+      const timeBands = bandSpecs.map((band) => {
+        const count = hourlyCounts.filter((entry) => band.match(entry.hour)).reduce((sum, entry) => sum + entry.count, 0);
+        return {
+          key: band.key,
+          label: band.label,
+          count,
+          ratio: totalEffective ? Number(((count / totalEffective) * 100).toFixed(1)) : 0
+        };
+      });
+
+      const alertBreakdownMap = new Map();
+      for (const row of [...alertRows, ...authFailRows]) {
+        const key = row.minor_type || row.major_type;
+        alertBreakdownMap.set(key, (alertBreakdownMap.get(key) || 0) + 1);
+      }
+      const alertBreakdown = [...alertBreakdownMap.entries()]
+        .map(([label, count]) => ({ label, count }))
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 8);
+
+      const authDenominator = rawPassRows.length + cardPassRows.length + authFailRows.length;
+      const passRate = authDenominator ? Number((((rawPassRows.length + cardPassRows.length) / authDenominator) * 100).toFixed(1)) : 100;
+      const uniquePeople = personSummary.length;
+      const avgDaysPerPerson = uniquePeople
+        ? Number((personSummary.reduce((sum, item) => sum + item.activeDays, 0) / uniquePeople).toFixed(1))
+        : 0;
+      const activeDays = dailyTrend.filter((day) => day.effectivePunches > 0).length;
+
+      return {
+        range: {
+          dateFrom: dateFrom || bounds?.min_date || "",
+          dateTo: dateTo || bounds?.max_date || "",
+          datasetMinDate: bounds?.min_date || "",
+          datasetMaxDate: bounds?.max_date || "",
+          latestImportAt: latestImport?.created_at || null
+        },
+        options: { dedupe, excludeTest, sourceLabel, query },
+        sources,
+        totals: {
+          rawEvents: filteredRows.length,
+          rawPassEvents: rawPassRows.length,
+          effectivePunches: totalEffective,
+          collapsedDuplicates: collapsedCount,
+          uniquePeople,
+          activeDays,
+          avgDaysPerPerson,
+          lateNightPunches,
+          cardPassEvents: cardPassRows.length,
+          exitButtonEvents: exitButtonRows.length,
+          authFailEvents: authFailRows.length,
+          deviceAlertEvents: alertRows.length,
+          passRate,
+          workInCount,
+          workOutCount,
+          undefinedStateCount
+        },
+        dailyTrend,
+        hourlyDistribution: hourlyCounts,
+        timeBands,
+        personSummary,
+        dailyPersonDetails,
+        deviceHealth: {
+          alertBreakdown,
+          recentAlerts: alertRows.slice(-12).reverse().map(mapAttendanceEvent)
+        }
+      };
+    },
+
+    listAttendanceEvents(filters = {}) {
+      const { page, pageSize, offset } = paginationOptions(filters);
+      const clauses = [];
+      const values = [];
+      const dateFrom = optionalDate(filters.dateFrom, "开始日期");
+      const dateTo = optionalDate(filters.dateTo, "结束日期");
+      if (dateFrom && dateTo && dateFrom > dateTo) throw new AppError(400, "VALIDATION_ERROR", "开始日期不能晚于结束日期");
+      if (dateFrom) { clauses.push("event_date >= ?"); values.push(dateFrom); }
+      if (dateTo) { clauses.push("event_date <= ?"); values.push(dateTo); }
+      if (filters.category) {
+        if (!attendanceCategories.has(filters.category)) throw new AppError(400, "VALIDATION_ERROR", "事件分类无效");
+        clauses.push("category = ?");
+        values.push(filters.category);
+      }
+      if (filters.sourceLabel) {
+        clauses.push("source_label = ?");
+        values.push(String(filters.sourceLabel).trim());
+      }
+      if (filters.excludeTest === true || filters.excludeTest === "true") {
+        clauses.push("person_name <> '测试'");
+      }
+      const query = String(filters.query || "").trim();
+      if (query) {
+        const pattern = likePattern(query);
+        clauses.push("(person_name LIKE ? ESCAPE '\\' OR employee_no LIKE ? ESCAPE '\\' OR card_no LIKE ? ESCAPE '\\' OR minor_type LIKE ? ESCAPE '\\')");
+        values.push(pattern, pattern, pattern, pattern);
+      }
+      const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+      const total = database.prepare(`SELECT COUNT(*) AS count FROM attendance_events ${where}`).get(...values).count;
+      const items = database.prepare(`SELECT * FROM attendance_events ${where} ORDER BY event_ts DESC, id DESC LIMIT ? OFFSET ?`).all(...values, pageSize, offset).map(mapAttendanceEvent);
+      return listResult(items, total, { page, pageSize }, filters);
+    },
+
+    listAttendanceRoster({ includeInactive = false } = {}) {
+      return database.prepare(`
+        SELECT r.*, u.username AS advisor_username
+        FROM attendance_roster r
+        LEFT JOIN users u ON u.id = r.advisor_user_id
+        ${includeInactive ? "" : "WHERE r.is_active = 1"}
+        ORDER BY r.advisor_name, r.student_no, r.student_name
+      `).all().map(mapAttendanceRoster);
+    },
+
+    createAttendanceRosterEntry(input, actor) {
+      const studentName = requiredText(input.studentName, "学生姓名", 100);
+      const studentNo = String(input.studentNo ?? "").trim().slice(0, 64);
+      const employeeNo = String(input.employeeNo ?? "").trim().slice(0, 64);
+      const advisorNameInput = String(input.advisorName ?? "").trim().slice(0, 100);
+      const degreeLevel = (String(input.degreeLevel ?? "").trim() || "硕士").slice(0, 40);
+      const notes = String(input.notes ?? "").trim().slice(0, 500);
+      const requestedAdvisorUserId = typeof input.advisorUserId === "string" && input.advisorUserId.trim() ? input.advisorUserId.trim() : null;
+
+      return transaction(() => {
+        let advisorUserId = requestedAdvisorUserId;
+        let advisorName = advisorNameInput;
+        if (advisorUserId) {
+          const advisorUser = database.prepare("SELECT id, display_name FROM users WHERE id = ?").get(advisorUserId);
+          if (!advisorUser) throw new AppError(404, "USER_NOT_FOUND", "没有找到关联的导师账号");
+          if (!advisorName) advisorName = advisorUser.display_name;
+        } else if (advisorName) {
+          const matchedUser = database.prepare("SELECT id FROM users WHERE display_name = ? AND is_active = 1 LIMIT 1").get(advisorName);
+          if (matchedUser) advisorUserId = matchedUser.id;
+        }
+        const id = randomUUID();
+        const nowIso = new Date().toISOString();
+        database.prepare(`
+          INSERT INTO attendance_roster (
+            id, student_name, student_no, employee_no, advisor_name, advisor_user_id,
+            degree_level, is_active, notes, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+        `).run(id, studentName, studentNo, employeeNo, advisorName, advisorUserId, degreeLevel, notes, nowIso, nowIso);
+        writeAudit({
+          actor,
+          entityType: "attendance_roster",
+          entityId: id,
+          action: "attendance_roster.create",
+          summary: { studentName, studentNo, employeeNo, advisorName, degreeLevel }
+        });
+        return mapAttendanceRoster(database.prepare(`
+          SELECT r.*, u.username AS advisor_username FROM attendance_roster r LEFT JOIN users u ON u.id = r.advisor_user_id WHERE r.id = ?
+        `).get(id));
+      });
+    },
+
+    updateAttendanceRosterEntry(id, input, actor) {
+      const entryId = requiredText(id, "考勤名单记录");
+      return transaction(() => {
+        const existing = database.prepare("SELECT * FROM attendance_roster WHERE id = ?").get(entryId);
+        if (!existing) throw new AppError(404, "ROSTER_ENTRY_NOT_FOUND", "没有找到对应学生名单记录");
+        const studentName = input.studentName === undefined ? existing.student_name : requiredText(input.studentName, "学生姓名", 100);
+        const studentNo = input.studentNo === undefined ? existing.student_no : String(input.studentNo ?? "").trim().slice(0, 64);
+        const employeeNo = input.employeeNo === undefined ? existing.employee_no : String(input.employeeNo ?? "").trim().slice(0, 64);
+        let advisorName = input.advisorName === undefined ? existing.advisor_name : String(input.advisorName ?? "").trim().slice(0, 100);
+        let advisorUserId = existing.advisor_user_id;
+        if (input.advisorUserId !== undefined) {
+          advisorUserId = typeof input.advisorUserId === "string" && input.advisorUserId.trim() ? input.advisorUserId.trim() : null;
+          if (advisorUserId) {
+            const advisorUser = database.prepare("SELECT id, display_name FROM users WHERE id = ?").get(advisorUserId);
+            if (!advisorUser) throw new AppError(404, "USER_NOT_FOUND", "没有找到关联的导师账号");
+            if (!advisorName) advisorName = advisorUser.display_name;
+          }
+        } else if (input.advisorName !== undefined && advisorName) {
+          const matchedUser = database.prepare("SELECT id FROM users WHERE display_name = ? AND is_active = 1 LIMIT 1").get(advisorName);
+          advisorUserId = matchedUser ? matchedUser.id : null;
+        }
+        const degreeLevel = input.degreeLevel === undefined ? existing.degree_level : (String(input.degreeLevel ?? "").trim() || "硕士").slice(0, 40);
+        const active = input.active === undefined ? Boolean(existing.is_active) : Boolean(input.active);
+        const notes = input.notes === undefined ? existing.notes : String(input.notes ?? "").trim().slice(0, 500);
+        const nowIso = new Date().toISOString();
+        database.prepare(`
+          UPDATE attendance_roster
+          SET student_name = ?, student_no = ?, employee_no = ?, advisor_name = ?, advisor_user_id = ?,
+              degree_level = ?, is_active = ?, notes = ?, updated_at = ?
+          WHERE id = ?
+        `).run(studentName, studentNo, employeeNo, advisorName, advisorUserId, degreeLevel, active ? 1 : 0, notes, nowIso, entryId);
+        writeAudit({
+          actor,
+          entityType: "attendance_roster",
+          entityId: entryId,
+          action: "attendance_roster.update",
+          summary: { studentName, advisorName, employeeNo }
+        });
+        return mapAttendanceRoster(database.prepare(`
+          SELECT r.*, u.username AS advisor_username FROM attendance_roster r LEFT JOIN users u ON u.id = r.advisor_user_id WHERE r.id = ?
+        `).get(entryId));
+      });
+    },
+
+    deleteAttendanceRosterEntry(id, actor) {
+      const entryId = requiredText(id, "考勤名单记录");
+      return transaction(() => {
+        const existing = database.prepare("SELECT * FROM attendance_roster WHERE id = ?").get(entryId);
+        if (!existing) throw new AppError(404, "ROSTER_ENTRY_NOT_FOUND", "没有找到对应学生名单记录");
+        database.prepare("DELETE FROM attendance_roster WHERE id = ?").run(entryId);
+        writeAudit({
+          actor,
+          entityType: "attendance_roster",
+          entityId: entryId,
+          action: "attendance_roster.delete",
+          summary: { studentName: existing.student_name, advisorName: existing.advisor_name, deleted: true }
+        });
+        return { deleted: true, id: entryId };
+      });
+    },
+
+    importAttendanceRoster(input, actor) {
+      const fileName = requiredText(input.fileName, "文件名", 200);
+      const base64 = typeof input.contentBase64 === "string" ? input.contentBase64.trim() : "";
+      if (!base64) throw new AppError(400, "VALIDATION_ERROR", "上传文件内容不能为空");
+      if (base64.length > 14_000_000) throw new AppError(413, "PAYLOAD_TOO_LARGE", "名单文件不能超过 10 MB");
+      const buffer = Buffer.from(base64, "base64");
+      let parsed;
+      try {
+        parsed = parseRosterRecords(buffer, fileName);
+      } catch (error) {
+        throw new AppError(400, "INVALID_SPREADSHEET", error.message || "学生名单解析失败");
+      }
+
+      const nowIso = new Date().toISOString();
+      return transaction(() => {
+        const usersByDisplayName = new Map(
+          database.prepare("SELECT id, display_name FROM users WHERE is_active = 1").all().map((u) => [u.display_name, u.id])
+        );
+        let inserted = 0;
+        let updated = 0;
+
+        for (const item of parsed.records) {
+          const advisorParts = splitAdvisorNames(item.advisorName);
+          const advisorUserId = advisorParts.length === 1 ? (usersByDisplayName.get(advisorParts[0]) || null) : null;
+          let existing = null;
+          if (item.studentNo) {
+            existing = database.prepare("SELECT * FROM attendance_roster WHERE student_no = ? LIMIT 1").get(item.studentNo);
+          }
+          if (!existing && item.employeeNo) {
+            existing = database.prepare("SELECT * FROM attendance_roster WHERE employee_no = ? AND student_name = ? LIMIT 1")
+              .get(item.employeeNo, item.studentName);
+          }
+          if (!existing) {
+            existing = database.prepare("SELECT * FROM attendance_roster WHERE student_name = ? AND advisor_name = ? LIMIT 1")
+              .get(item.studentName, item.advisorName);
+          }
+          if (existing) {
+            database.prepare(`
+              UPDATE attendance_roster
+              SET student_name = ?, student_no = ?, employee_no = ?, advisor_name = ?, advisor_user_id = ?,
+                  degree_level = ?, is_active = 1, notes = ?, updated_at = ?
+              WHERE id = ?
+            `).run(
+              item.studentName,
+              item.studentNo || existing.student_no,
+              item.employeeNo || existing.employee_no,
+              item.advisorName || existing.advisor_name,
+              advisorUserId || existing.advisor_user_id,
+              item.degreeLevel || existing.degree_level,
+              item.notes || existing.notes,
+              nowIso,
+              existing.id
+            );
+            updated += 1;
+          } else {
+            database.prepare(`
+              INSERT INTO attendance_roster (
+                id, student_name, student_no, employee_no, advisor_name, advisor_user_id,
+                degree_level, is_active, notes, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+            `).run(
+              randomUUID(), item.studentName, item.studentNo, item.employeeNo, item.advisorName, advisorUserId,
+              item.degreeLevel, item.notes, nowIso, nowIso
+            );
+            inserted += 1;
+          }
+        }
+        writeAudit({
+          actor,
+          entityType: "attendance_roster",
+          entityId: `import-${nowIso.slice(0, 10)}`,
+          action: "attendance_roster.import",
+          summary: { fileName, total: parsed.records.length, inserted, updated }
+        });
+        return { fileName, total: parsed.records.length, inserted, updated, skipped: parsed.skippedInvalid };
+      });
+    },
+
+    getAttendanceReport(filters = {}, actor = null) {
+      const bounds = database.prepare("SELECT MIN(event_date) AS min_date, MAX(event_date) AS max_date FROM attendance_events").get();
+      const latestDate = bounds?.max_date || todayInShanghai();
+      let dateFrom = optionalDate(filters.dateFrom, "开始日期");
+      let dateTo = optionalDate(filters.dateTo, "结束日期");
+      if (filters.month) {
+        const mb = monthBounds(filters.month);
+        if (!mb) throw new AppError(400, "VALIDATION_ERROR", "月份格式需为 YYYY-MM");
+        dateFrom = mb.dateFrom;
+        dateTo = mb.dateTo;
+      }
+      if (!dateFrom && !dateTo) {
+        const defaultMonth = monthBounds(latestDate.slice(0, 7));
+        dateFrom = defaultMonth ? defaultMonth.dateFrom : subtractDaysIso(latestDate, 29);
+        dateTo = latestDate;
+      } else if (dateFrom && !dateTo) {
+        dateTo = latestDate >= dateFrom ? latestDate : dateFrom;
+      } else if (!dateFrom && dateTo) {
+        dateFrom = `${dateTo.slice(0, 7)}-01`;
+      }
+      if (dateFrom > dateTo) throw new AppError(400, "VALIDATION_ERROR", "开始日期不能晚于结束日期");
+
+      const query = String(filters.query || "").trim().toLowerCase();
+      const requestedAdvisor = String(filters.advisor || "").trim();
+      const allActiveRoster = this.listAttendanceRoster({ includeInactive: false });
+      const hasRoster = allActiveRoster.length > 0;
+      // Unified interface across all authenticated roles: everyone can inspect both 管理总表 and any 导师分表.
+      const isManager = true;
+
+      let scope = "all";
+      let advisorLabel = "";
+      let scopedRoster = allActiveRoster;
+
+      if (requestedAdvisor) {
+        scope = "advisor";
+        advisorLabel = requestedAdvisor;
+        scopedRoster = allActiveRoster.filter((item) => rosterMatchesAdvisor(item, requestedAdvisor));
+      }
+
+      const rawFacePasses = database.prepare(`
+        SELECT * FROM attendance_events
+        WHERE event_date >= ? AND event_date <= ?
+          AND major_type = '事件'
+          AND minor_type LIKE '%人脸认证通过%'
+          AND TRIM(person_name) <> ''
+        ORDER BY event_ts ASC, id ASC
+      `).all(dateFrom, dateTo);
+
+      // Match events against the FULL active roster first so unmatched detection is accurate.
+      const nameCounts = new Map();
+      for (const student of allActiveRoster) {
+        nameCounts.set(student.studentName, (nameCounts.get(student.studentName) || 0) + 1);
+      }
+
+      const statsByRosterId = new Map();
+      for (const student of allActiveRoster) {
+        statsByRosterId.set(student.id, { daysSet: new Set(), passCount: 0, lastSeen: "" });
+      }
+      const unmatchedMap = new Map();
+
+      if (hasRoster) {
+        for (const ev of rawFacePasses) {
+          const evName = String(ev.person_name || "").trim();
+          const evEmp = String(ev.employee_no || "").trim();
+          let matched = null;
+          // 1) Roster entries with employee_no require BOTH employee_no and student_name match.
+          if (evEmp) {
+            matched = allActiveRoster.find((s) => s.employeeNo && s.employeeNo === evEmp && s.studentName === evName) || null;
+          }
+          // 2) Roster entries without employee_no match only unambiguous student_name.
+          if (!matched) {
+            const byName = allActiveRoster.filter((s) => !s.employeeNo && s.studentName === evName);
+            if (byName.length === 1 && nameCounts.get(evName) === 1) {
+              matched = byName[0];
+            }
+          }
+          if (matched) {
+            const stat = statsByRosterId.get(matched.id);
+            stat.daysSet.add(ev.event_date);
+            stat.passCount += 1;
+            if (ev.event_time > stat.lastSeen) stat.lastSeen = ev.event_time;
+          } else {
+            const uKey = `${evName}|${evEmp}`;
+            if (!unmatchedMap.has(uKey)) {
+              unmatchedMap.set(uKey, { personName: evName, employeeNo: evEmp, daysSet: new Set(), passCount: 0 });
+            }
+            const u = unmatchedMap.get(uKey);
+            u.daysSet.add(ev.event_date);
+            u.passCount += 1;
+          }
+        }
+      } else {
+        // Fallback when no roster has been configured yet: synthesize entries from named face-pass logs.
+        const fallbackMap = new Map();
+        for (const ev of rawFacePasses) {
+          if (isTestAttendanceRow(ev)) continue;
+          const evName = String(ev.person_name || "").trim();
+          const evEmp = String(ev.employee_no || "").trim();
+          const key = `${evEmp}|${evName}`;
+          if (!fallbackMap.has(key)) {
+            fallbackMap.set(key, {
+              id: key,
+              studentName: evName,
+              studentNo: "—",
+              employeeNo: evEmp,
+              advisorName: "未分组",
+              advisorUserId: null,
+              degreeLevel: "—",
+              daysSet: new Set(),
+              passCount: 0,
+              lastSeen: ""
+            });
+          }
+          const rec = fallbackMap.get(key);
+          rec.daysSet.add(ev.event_date);
+          rec.passCount += 1;
+          if (ev.event_time > rec.lastSeen) rec.lastSeen = ev.event_time;
+        }
+        scopedRoster = [...fallbackMap.values()];
+        for (const rec of scopedRoster) {
+          statsByRosterId.set(rec.id, { daysSet: rec.daysSet, passCount: rec.passCount, lastSeen: rec.lastSeen });
+        }
+      }
+
+      const advisorNames = [...new Set(allActiveRoster.flatMap((item) => splitAdvisorNames(item.advisorName)))].sort((a, b) => a.localeCompare(b, "zh-CN"));
+      const filteredRoster = query
+        ? scopedRoster.filter((s) => [s.studentName, s.studentNo, s.employeeNo, s.advisorName, s.degreeLevel].some((v) => String(v || "").toLowerCase().includes(query)))
+        : scopedRoster;
+
+      const students = filteredRoster
+        .map((student) => {
+          const stat = statsByRosterId.get(student.id) || { daysSet: new Set(), passCount: 0, lastSeen: "" };
+          const dates = [...stat.daysSet].sort();
+          return {
+            id: student.id,
+            studentName: student.studentName,
+            studentNo: student.studentNo || "—",
+            employeeNo: student.employeeNo || "—",
+            advisorName: student.advisorName || "未分配",
+            advisorUserId: student.advisorUserId || null,
+            degreeLevel: student.degreeLevel || "—",
+            daysCount: dates.length,
+            passCount: stat.passCount,
+            dates,
+            datesDisplay: dates.length ? dates.map((d) => d.slice(5)).join("、") : "—",
+            lastSeen: stat.lastSeen || ""
+          };
+        })
+        .sort((a, b) => b.daysCount - a.daysCount || b.passCount - a.passCount || a.studentName.localeCompare(b.studentName, "zh-CN"));
+
+      const rosterCount = students.length;
+      const presentCount = students.filter((s) => s.daysCount > 0).length;
+      const zeroCount = rosterCount - presentCount;
+      const personDays = students.reduce((sum, s) => sum + s.daysCount, 0);
+      const presentRate = rosterCount ? Number(((presentCount / rosterCount) * 100).toFixed(1)) : 0;
+
+      // Build monthly matrix grouped by YYYY-MM
+      const allDays = enumerateDateRange(dateFrom, dateTo);
+      const monthGroupsMap = new Map();
+      for (const d of allDays) {
+        const key = d.slice(0, 7);
+        if (!monthGroupsMap.has(key)) monthGroupsMap.set(key, []);
+        monthGroupsMap.get(key).push(d);
+      }
+
+      const months = [...monthGroupsMap.entries()].map(([monthKey, days]) => {
+        const [year, month] = monthKey.split("-");
+        const dailyTotals = days.map(() => 0);
+        const rows = students.map((student) => {
+          const dateSet = new Set(student.dates);
+          let rowTotal = 0;
+          const cells = days.map((day, idx) => {
+            const present = dateSet.has(day);
+            if (present) {
+              rowTotal += 1;
+              dailyTotals[idx] += 1;
+            }
+            return present;
+          });
+          return { id: student.id, studentName: student.studentName, advisorName: student.advisorName, cells, total: rowTotal };
+        });
+        const grandTotal = dailyTotals.reduce((a, b) => a + b, 0);
+        return {
+          monthKey,
+          label: `${year} 年 ${Number(month)} 月`,
+          days: days.map((d) => ({ date: d, dayLabel: d.slice(8, 10) })),
+          rows,
+          dailyTotals,
+          grandTotal
+        };
+      });
+
+      const dailyPersonDays = allDays.map((date) => {
+        let count = 0;
+        for (const student of students) {
+          if (student.dates.includes(date)) count += 1;
+        }
+        return { date, count };
+      });
+
+      // Advisor breakdown across scoped students (co-advised "A/B" credits each advisor in overall view)
+      const advMap = new Map();
+      for (const student of students) {
+        const keys = scope === "advisor" && advisorLabel
+          ? [advisorLabel]
+          : (() => {
+              const parts = splitAdvisorNames(student.advisorName);
+              return parts.length ? parts : ["未分配"];
+            })();
+        for (const key of keys) {
+          if (!advMap.has(key)) advMap.set(key, { advisorName: key, rosterCount: 0, presentCount: 0, zeroCount: 0, personDays: 0 });
+          const grp = advMap.get(key);
+          grp.rosterCount += 1;
+          if (student.daysCount > 0) grp.presentCount += 1;
+          else grp.zeroCount += 1;
+          grp.personDays += student.daysCount;
+        }
+      }
+      const advisorBreakdown = [...advMap.values()]
+        .map((grp) => ({
+          ...grp,
+          presentRate: grp.rosterCount ? Number(((grp.presentCount / grp.rosterCount) * 100).toFixed(1)) : 0
+        }))
+        .sort((a, b) => b.personDays - a.personDays || a.advisorName.localeCompare(b.advisorName, "zh-CN"));
+
+      // Full advisor summaries across all active roster students (powers the dedicated 导师分表 selector)
+      const allAdvMap = new Map();
+      for (const student of allActiveRoster) {
+        const stat = statsByRosterId.get(student.id) || { daysSet: new Set() };
+        const daysCount = stat.daysSet.size;
+        const parts = splitAdvisorNames(student.advisorName);
+        const keys = parts.length ? parts : ["未分配"];
+        for (const key of keys) {
+          if (!allAdvMap.has(key)) allAdvMap.set(key, { advisorName: key, rosterCount: 0, presentCount: 0, zeroCount: 0, personDays: 0 });
+          const grp = allAdvMap.get(key);
+          grp.rosterCount += 1;
+          if (daysCount > 0) grp.presentCount += 1;
+          else grp.zeroCount += 1;
+          grp.personDays += daysCount;
+        }
+      }
+      const allAdvisorSummaries = [...allAdvMap.values()]
+        .map((grp) => ({
+          ...grp,
+          presentRate: grp.rosterCount ? Number(((grp.presentCount / grp.rosterCount) * 100).toFixed(1)) : 0
+        }))
+        .sort((a, b) => b.personDays - a.personDays || b.rosterCount - a.rosterCount || a.advisorName.localeCompare(b.advisorName, "zh-CN"));
+
+      let defaultAdvisor = "";
+      if (actor && hasRoster) {
+        const matchedOwn = allActiveRoster.find((item) => rosterMatchesAdvisor(item, actor.displayName, actor.id));
+        if (matchedOwn) {
+          const parts = splitAdvisorNames(matchedOwn.advisorName);
+          defaultAdvisor = parts.includes(actor.displayName) ? actor.displayName : (parts[0] || matchedOwn.advisorName);
+        }
+      }
+      if (!defaultAdvisor && allAdvisorSummaries.length) {
+        defaultAdvisor = allAdvisorSummaries[0].advisorName;
+      }
+
+      const unmatchedPeople = scope === "all"
+        ? [...unmatchedMap.values()]
+          .map((item) => ({ personName: item.personName, employeeNo: item.employeeNo, daysCount: item.daysSet.size, passCount: item.passCount }))
+          .sort((a, b) => b.passCount - a.passCount)
+        : [];
+
+      const availableMonths = [...new Set(
+        database.prepare("SELECT DISTINCT substr(event_date, 1, 7) AS m FROM attendance_events ORDER BY m DESC").all().map((r) => r.m).filter(Boolean)
+      )];
+
+      return {
+        scope,
+        isManager,
+        hasRoster,
+        advisorLabel,
+        defaultAdvisor,
+        reportTitle: scope === "advisor" ? `${advisorLabel} · 导师分表` : "管理总表",
+        range: {
+          dateFrom,
+          dateTo,
+          totalCalendarDays: allDays.length,
+          datasetMinDate: bounds?.min_date || "",
+          datasetMaxDate: bounds?.max_date || "",
+          availableMonths
+        },
+        advisors: advisorNames,
+        allAdvisorSummaries,
+        summary: { rosterCount, presentCount, zeroCount, personDays, presentRate },
+        students,
+        months,
+        dailyPersonDays,
+        advisorBreakdown,
+        unmatchedPeople
+      };
+    },
+
+    getDashboardSummary(filters = {}, actor = null) {
+      const range = ["7d", "30d", "all"].includes(filters.range) ? filters.range : "30d";
+      const laboratoryId = String(filters.laboratoryId || "").trim();
+      const dedupe = filters.dedupe !== false && filters.dedupe !== "false";
+      const excludeTest = filters.excludeTest !== false && filters.excludeTest !== "false";
+
+      const bounds = database.prepare("SELECT MIN(event_date) AS min_date, MAX(event_date) AS max_date FROM attendance_events").get();
+      const anchorDate = bounds?.max_date || todayInShanghai();
+      const dateFrom = range === "7d" ? subtractDaysIso(anchorDate, 6) : range === "30d" ? subtractDaysIso(anchorDate, 29) : (bounds?.min_date || subtractDaysIso(anchorDate, 29));
+      const dateTo = anchorDate;
+
+      const attendance = this.getAttendanceSummary({ dateFrom: range === "all" ? "" : dateFrom, dateTo: range === "all" ? "" : dateTo, dedupe, excludeTest });
+      const report = this.getAttendanceReport({ dateFrom, dateTo }, actor);
+      const labs = database.prepare("SELECT * FROM laboratories ORDER BY sort_order, name").all().map(mapLaboratory);
+      const selectedLab = laboratoryId ? labs.find((item) => item.id === laboratoryId) || null : null;
+
+      const allEquipment = database.prepare("SELECT * FROM equipment").all().map(mapEquipment);
+      const scopedEquipment = selectedLab ? allEquipment.filter((item) => item.lab === selectedLab.name) : allEquipment;
+      const scopedEquipmentIds = new Set(scopedEquipment.map((item) => item.id));
+
+      const now = Date.now();
+      const allReservations = database.prepare(`${reservationSelect} ORDER BY r.start_at`).all().map((row) => mapReservation(row, now));
+      const scopedReservations = allReservations.filter((item) => item.status !== "cancelled" && (!selectedLab || scopedEquipmentIds.has(item.equipmentId)));
+      const reservationHours = Number(scopedReservations.reduce((sum, item) => sum + durationHours(item.startAt, item.endAt), 0).toFixed(1));
+
+      const allRoomReservations = database.prepare(`${roomReservationSelect} ORDER BY r.start_at`).all().map((row) => mapRoomReservation(row, now));
+      const activeRoomReservations = allRoomReservations.filter((item) => item.status !== "cancelled");
+      const roomReservationHours = Number(activeRoomReservations.reduce((sum, item) => sum + durationHours(item.startAt, item.endAt), 0).toFixed(1));
+
+      const allMaintenance = database.prepare(`
+        SELECT m.*, e.name AS equipment_name, e.code AS equipment_code, e.status AS equipment_status, u.display_name AS created_by_name
+        FROM maintenance_records m
+        JOIN equipment e ON e.id = m.equipment_id
+        LEFT JOIN users u ON u.id = m.created_by_user_id
+      `).all().map(mapMaintenanceRecord);
+      const scopedMaintenance = selectedLab ? allMaintenance.filter((item) => scopedEquipmentIds.has(item.equipmentId)) : allMaintenance;
+      const activeMaintenance = scopedMaintenance.filter((item) => item.status !== "completed");
+      const maintenanceCost = Number(scopedMaintenance.reduce((sum, item) => sum + Number(item.cost || 0), 0).toFixed(2));
+
+      const allProcurement = database.prepare(`
+        SELECT p.*, e.name AS equipment_name, e.code AS equipment_code, u.display_name AS created_by_name
+        FROM procurement_records p
+        LEFT JOIN equipment e ON e.id = p.equipment_id
+        LEFT JOIN users u ON u.id = p.created_by_user_id
+      `).all().map(mapProcurementRecord);
+      const scopedProcurement = selectedLab ? allProcurement.filter((item) => item.equipmentId && scopedEquipmentIds.has(item.equipmentId)) : allProcurement;
+      const procurementAccepted = scopedProcurement.filter((item) => item.status === "accepted");
+      const procurementAcceptedTotal = Number(procurementAccepted.reduce((sum, item) => sum + Number(item.amount || 0), 0).toFixed(2));
+      const procurementAcceptedCount = procurementAccepted.length;
+      const procurementPendingCount = scopedProcurement.filter((item) => item.status === "pending").length;
+
+      const equipmentAvailable = scopedEquipment.filter((item) => item.status === "available").length;
+      const equipmentMaintenance = scopedEquipment.filter((item) => item.status === "maintenance").length;
+      const equipmentDisabled = scopedEquipment.filter((item) => item.status === "disabled").length;
+      const equipmentRetired = scopedEquipment.filter((item) => item.status === "retired").length;
+      const availabilityRate = scopedEquipment.length ? Number(((equipmentAvailable / scopedEquipment.length) * 100).toFixed(1)) : 100;
+
+      const labMatrix = labs.filter((lab) => lab.active).map((lab) => {
+        const labEq = allEquipment.filter((item) => item.lab === lab.name);
+        const labEqIds = new Set(labEq.map((item) => item.id));
+        const labRes = allReservations.filter((item) => item.status !== "cancelled" && labEqIds.has(item.equipmentId));
+        const maintCount = labEq.filter((item) => item.status === "maintenance").length;
+        return {
+          id: lab.id,
+          code: lab.code,
+          name: lab.name,
+          alias: lab.alias,
+          equipmentTotal: labEq.length,
+          equipmentAvailable: labEq.filter((item) => item.status === "available").length,
+          equipmentMaintenance: maintCount,
+          reservationCount: labRes.length,
+          healthStatus: maintCount > 0 ? "attention" : "normal"
+        };
+      });
+
+      const activeRoomsCount = database.prepare("SELECT COUNT(*) AS count FROM meeting_rooms WHERE is_active = 1").get().count;
+
+      const monitorIndicators = [
+        { module: "人员考勤", name: "名单到岗覆盖率", value: `${report.summary.presentRate}`, unit: "%", status: report.summary.zeroCount === 0 ? "normal" : "attention", note: `有到岗 ${report.summary.presentCount} 人 · 零打卡 ${report.summary.zeroCount} 人` },
+        { module: "人员考勤", name: "累计到岗人天", value: `${report.summary.personDays}`, unit: "人天", status: report.summary.personDays > 0 ? "normal" : "attention", note: `${report.reportTitle} · 统计 ${report.range.totalCalendarDays} 天` },
+        { module: "门禁运行", name: "人脸与门禁卡通过率", value: `${attendance.totals.passRate}`, unit: "%", status: attendance.totals.passRate >= 85 ? "normal" : "attention", note: `失败 ${attendance.totals.authFailEvents} 次 · 终端告警 ${attendance.totals.deviceAlertEvents} 次` },
+        { module: "仪器设备", name: "仪器设备完好可用率", value: `${availabilityRate}`, unit: "%", status: equipmentMaintenance === 0 ? "normal" : "attention", note: `可用 ${equipmentAvailable} 台 · 共 ${scopedEquipment.length} 台` },
+        { module: "共享预约", name: "设备与会议室预约时长", value: `${Number((reservationHours + roomReservationHours).toFixed(1))}`, unit: "小时", status: "normal", note: `设备 ${scopedReservations.length} 次 · 会议室 ${activeRoomReservations.length} 次` },
+        { module: "维修保养", name: "在修工单与维保支出", value: `${activeMaintenance.length}`, unit: "项", status: activeMaintenance.length === 0 ? "normal" : "attention", note: `累计维保费用 ¥${maintenanceCost.toLocaleString("zh-CN")}` },
+        { module: "采购记录", name: "已验收采购总额", value: `¥${procurementAcceptedTotal.toLocaleString("zh-CN")}`, unit: "元", status: procurementPendingCount === 0 ? "normal" : "attention", note: `已验收 ${procurementAcceptedCount} 笔 · 待验收 ${procurementPendingCount} 笔` },
+        { module: "空间资源", name: "开放实验室与会议室", value: `${labMatrix.length} 间实验室 · ${activeRoomsCount} 间会议室`, unit: "", status: "normal", note: `未匹配门禁人员 ${report.unmatchedPeople.length} 名` }
+      ];
+
+      const topStudents = report.students.length <= 12
+        ? report.students
+        : [
+            ...report.students.filter((item) => item.daysCount > 0).slice(0, 8),
+            ...report.students.filter((item) => item.daysCount === 0).slice(0, 4)
+          ];
+
+      return {
+        meta: {
+          range,
+          dateFrom: report.range.dateFrom,
+          dateTo: report.range.dateTo,
+          totalCalendarDays: report.range.totalCalendarDays,
+          datasetMinDate: attendance.range.datasetMinDate,
+          datasetMaxDate: attendance.range.datasetMaxDate,
+          latestImportAt: attendance.range.latestImportAt,
+          generatedAt: new Date().toISOString(),
+          laboratoryId: selectedLab?.id || "",
+          laboratoryName: selectedLab?.name || "全部实验室",
+          hasAttendanceData: attendance.totals.rawEvents > 0
+        },
+        attendance: {
+          scope: report.scope,
+          reportTitle: report.reportTitle,
+          advisorLabel: report.advisorLabel,
+          hasRoster: report.hasRoster,
+          rosterSummary: report.summary,
+          advisorBreakdown: report.advisorBreakdown,
+          dailyPersonDays: report.dailyPersonDays,
+          topStudents,
+          unmatchedCount: report.unmatchedPeople.length,
+          totals: attendance.totals,
+          dailyTrend: attendance.dailyTrend,
+          timeBands: attendance.timeBands,
+          deviceHealth: attendance.deviceHealth
+        },
+        equipment: {
+          total: scopedEquipment.length,
+          available: equipmentAvailable,
+          maintenance: equipmentMaintenance,
+          disabled: equipmentDisabled,
+          retired: equipmentRetired,
+          availabilityRate,
+          reservationCount: scopedReservations.length,
+          reservationHours,
+          roomReservationCount: activeRoomReservations.length,
+          roomReservationHours,
+          activeMaintenanceCount: activeMaintenance.length,
+          maintenanceCost,
+          procurementAcceptedTotal,
+          procurementAcceptedCount,
+          procurementPendingCount
+        },
+        labMatrix,
+        monitorIndicators
+      };
     }
   };
 }

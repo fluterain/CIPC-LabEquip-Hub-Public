@@ -1,6 +1,6 @@
 {
   "name": "cipc-labequip-hub",
-  "version": "1.4.14",
+  "version": "1.5.0",
   "private": true,
   "description": "Laboratory Equipment Sharing & Reservation Platform",
   "packageManager": "pnpm@11.9.0",
@@ -14,7 +14,7 @@
     "dev:web": "node scripts/dev-web.mjs",
     "dev:api": "node apps/api/server.mjs",
     "test": "node --test apps/api/test/*.test.mjs apps/web/test/*.test.mjs scripts/test/*.test.mjs",
-    "check": "node --check apps/api/server.mjs && node --check apps/api/lib/database.mjs && node --check apps/api/lib/service.mjs && node --check apps/web/app.js && node --check apps/web/tutorial.js && node --check apps/web/tutorial-api.js && pnpm test",
+    "check": "node --check apps/api/server.mjs && node --check apps/api/lib/database.mjs && node --check apps/api/lib/service.mjs && node --check apps/api/lib/spreadsheet.mjs && node --check scripts/import-attendance-roster.mjs && node --check apps/web/app.js && node --check apps/web/tutorial.js && node --check apps/web/tutorial-api.js && pnpm test",
     "backup:db": "node scripts/backup-db.mjs",
     "bootstrap:admin": "node scripts/bootstrap-admin.mjs",
     "restore:drill": "node scripts/restore-drill.mjs",

@@ -253,6 +253,29 @@ git diff --check
 - 生产数据库、备份、临时密码和私钥没有进入 Git 历史；
 - 发布标签对应的提交已经推送，并且老师能从标签复现部署。
 
+<a id="update-repository"></a>
+
+## 已有部署的更新仓库设置
+
+公开更新仓库为 `fluterain/CIPC-LabEquip-Hub-Public`。已有部署和使用原版 `v1.4.14` 标签新装的主机，需要同时配置 API 服务（检查版本）和升级服务（下载并安装）。使用自有发布仓库的站点请保留其仓库配置。
+
+在两个服务均已安装、没有正在运行或排队的升级任务时，分别用 `sudo systemctl edit cipc-labequip-api.service` 和 `sudo systemctl edit cipc-labequip-upgrade.service` 在各自的覆盖配置中加入：
+
+```ini
+[Service]
+Environment="UPDATE_REPOSITORY=fluterain/CIPC-LabEquip-Hub-Public"
+```
+
+在维护窗口运行 `sudo systemctl daemon-reload` 和 `sudo systemctl restart cipc-labequip-api.service`。升级服务会在下次任务启动时读取新配置。执行以下只读检查，两行均应显示同一个新仓库，再到网页点“检查更新”：
+
+```bash
+for unit in cipc-labequip-api.service cipc-labequip-upgrade.service; do
+  systemctl show "$unit" --property=Environment --value | tr ' ' '\n' | grep '^UPDATE_REPOSITORY='
+done
+```
+
+原版网页生成的手动命令仍使用发布时写入的地址。在使用修正版网页前，手动升级请用下节明确指定仓库的命令。
+
 <a id="upgrade-v1-4-14"></a>
 
 ## v1.3.0 一键升级到 v1.4.14
@@ -274,7 +297,7 @@ sudo test -f /var/lib/cipc-labequip/data/production.sqlite && echo "数据库文
 curl --fail --location --retry 3 --connect-timeout 10 \
   https://raw.githubusercontent.com/fluterain/CIPC-LabEquip-Hub-Public/v1.4.14/scripts/upgrade-lan-from-v1.3.sh \
   -o /tmp/upgrade-lan-from-v1.4.14.sh && \
-sudo bash /tmp/upgrade-lan-from-v1.4.14.sh v1.4.14
+sudo env UPDATE_REPOSITORY=fluterain/CIPC-LabEquip-Hub-Public bash /tmp/upgrade-lan-from-v1.4.14.sh v1.4.14
 ```
 
 脚本默认路径是 `/opt/cipc-labequip`、数据目录是 `/var/lib/cipc-labequip`；如果学校安装时使用了其他路径，可在命令前通过已安装升级服务的允许环境变量配置，或先按本目录的部署说明调整。脚本使用系统锁防止并行执行，失败时尝试恢复上一份**代码 release**；数据库不会自动降级，升级前生成的 SQLite/WAL 快照会保留在 `/var/lib/cipc-labequip/backups`，不能把代码回滚当成数据库回滚。

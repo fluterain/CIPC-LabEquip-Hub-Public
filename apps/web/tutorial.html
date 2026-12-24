@@ -34,6 +34,19 @@ body.in-lesson main { padding:0; max-width:none; }
 .coach-controls button { min-height:34px; padding:5px 10px; font-size:12px; }
 .practice-coach.collapsed .coach-body { display:none; }
 #feedback { color:#a32629; font-size:12px; font-weight:600; }
+body.cockpit-dark { --navy:#eef5ff; --muted:#8ea9cf; --line:rgba(88,152,245,.24); --light:rgba(237,125,85,.18); color:#eef5ff; background:#07142b; color-scheme:dark; }
+body.cockpit-dark .toolbar { background:#061124; border-bottom:1px solid var(--line); }
+body.cockpit-dark .badge { background:rgba(237,125,85,.22); color:#ffb08e; }
+body.cockpit-dark button { background:#10254b; border-color:var(--line); color:#dceaff; }
+body.cockpit-dark button:hover:not(:disabled) { background:#183569; }
+body.cockpit-dark .primary { background:#bf512f; border-color:#bf512f; color:#fff; }
+body.cockpit-dark .primary:hover:not(:disabled) { background:#a94327; }
+body.cockpit-dark .role-chip, body.cockpit-dark .lesson, body.cockpit-dark .done, body.cockpit-dark .practice-topline { background:#0d2042; border-color:var(--line); color:#eef5ff; }
+body.cockpit-dark .success-icon { background:rgba(16,185,129,.2); color:#6ee7b7; }
+body.cockpit-dark #production-practice-frame { background:#061226; }
+body.cockpit-dark .practice-coach { background:#0d2042; border-color:rgba(237,125,85,.5); color:#eef5ff; }
+body.cockpit-dark .coach-toggle { background:rgba(237,125,85,.18); color:#ffb08e; }
+body.cockpit-dark .coach-body summary { color:#ffb08e; }
 @media(max-width:560px) {
   main { padding:16px 12px; } .toolbar { padding:8px 10px; min-height:88px; } h1 { font-size:22px; }
   .intro { flex-direction:column; gap:10px; } .catalog { grid-template-columns:1fr; } .lesson { padding:16px; }
@@ -47,8 +60,8 @@ body.in-lesson main { padding:0; max-width:none; }
 <body data-role="member">
 <header class="toolbar"><div><span class="badge">演示模式</span> <small>仅虚拟数据 · 不影响真实业务</small></div><div class="links"><button type="button" id="text-guide">文字指南</button><button type="button" id="exit">退出演示</button></div></header>
 <main id="classroom"></main>
-<script src="./tutorial-api.js?v=1.4.14"></script>
-<script src="./app.js?v=1.4.14"></script>
-<script src="./tutorial.js?v=1.4.14"></script>
+<script src="./tutorial-api.js?v=1.5.0"></script>
+<script src="./app.js?v=1.5.0"></script>
+<script src="./tutorial.js?v=1.5.0"></script>
 </body>
 </html>

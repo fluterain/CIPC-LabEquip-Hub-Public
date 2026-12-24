@@ -1,20 +1,20 @@
 # 版本与发布状态矩阵
 
-核对日期：2026-09-19。
+核对日期：2026-12-24。
 
 | 位置 | 版本 | 说明 |
 | --- | --- | --- |
-| 公网生产环境 | `v1.4.14` | 已完成切换；API/Web 健康、升级状态、数据库快照和公网 `v1.4.14` 静态资源 URL 均已核验。 |
-| 当前开发分支 | `v1.4.14` | 与公开发布代码一致；工作区仅保留未纳入发布的本地历史资料。 |
-| 公开部署仓库 | `v1.4.14` | `main`、标签 `v1.4.14` 和正式 GitHub Release 已发布并核验。 |
-| 学校机房环境 | 由校方确认 | 先备份数据库，再按发布说明升级；升级后核对 API、Web、登录和设备/预约数据。 |
+| 公网测试环境 | `v1.5.0` | 实验室运行统计、考勤统计（管理总表/导师分表/四列名单与门禁导入）及全局浅色/深蓝切换。 |
+| 当前开发分支 | `v1.5.0` | 与公开发布代码一致；工作区仅保留未纳入发布的本地历史资料。 |
+| 公开部署仓库 | `v1.5.0` | `main`、标签 `v1.5.0` 和正式 GitHub Release 发布于 `fluterain/CIPC-LabEquip-Hub-Public`。 |
+| 学校机房环境（Dockge） | 可升级至 `v1.5.0` | 先备份数据库，执行 [老师服务器升级与考勤导入手册](TEACHER_UPGRADE_GUIDE_v1.5.0.md) 中的 `upgrade-dockge.sh v1.5.0` 一键升级。 |
 
 老师应固定使用已发布标签，不要直接部署会变化的开发分支：
 
 ```bash
-git clone --branch v1.4.14 --depth 1 \\
-  https://github.com/fluterain/CIPC-LabEquip-Hub-Public.git \\
+git clone --branch v1.5.0 --depth 1 \
+  https://github.com/fluterain/CIPC-LabEquip-Hub-Public.git \
   /opt/cipc-labequip/current
 ```
 
-已部署 v1.3.0、v1.4.10、v1.4.11、v1.4.12 或 v1.4.13 的环境，可按 [发布、迁移与部署流程](RELEASE_AND_MIGRATION.md) 中的 v1.4.14 快速升级步骤处理。数据库、备份、实际人员账号、服务器网段和本机凭据不从 GitHub 获取，必须按部署文档单独初始化或迁移。
+已部署 Dockge 栈（5255 端口）的服务器请按 [v1.5.0 老师服务器升级与考勤导入手册](TEACHER_UPGRADE_GUIDE_v1.5.0.md) 一键升级；已部署 systemd（8080 端口）的环境可按 [发布、迁移与部署流程](RELEASE_AND_MIGRATION.md) 升级。数据库、备份、实际人员账号、服务器网段和本机凭据不从 GitHub 获取，必须按部署文档单独初始化或迁移。

@@ -44,7 +44,7 @@ export function hashPassword(password, salt = randomBytes(16).toString("hex")) {
   return { salt, hash: scryptSync(password, salt, 64).toString("hex") };
 }
 
-export function createDatabase(filePath, { seed = true, seedReferenceData = seed, seedUsers = seed } = {}) {
+export function createDatabase(filePath, { seed = true, seedReferenceData = seed, seedUsers = seed, seedDemoOperations = false } = {}) {
   if (filePath !== ":memory:") mkdirSync(dirname(filePath), { recursive: true });
 
   const database = new DatabaseSync(filePath);
@@ -286,10 +286,93 @@ export function createDatabase(filePath, { seed = true, seedReferenceData = seed
     BEGIN
       SELECT RAISE(ABORT, 'reservation_conflict');
     END;
+    CREATE TABLE IF NOT EXISTS attendance_imports (
+      id TEXT PRIMARY KEY,
+      file_name TEXT NOT NULL,
+      sheet_name TEXT NOT NULL DEFAULT '',
+      source_label TEXT NOT NULL DEFAULT '主门禁',
+      total_rows INTEGER NOT NULL DEFAULT 0,
+      inserted_rows INTEGER NOT NULL DEFAULT 0,
+      duplicate_rows INTEGER NOT NULL DEFAULT 0,
+      skipped_rows INTEGER NOT NULL DEFAULT 0,
+      date_from TEXT NOT NULL DEFAULT '',
+      date_to TEXT NOT NULL DEFAULT '',
+      uploaded_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      uploaded_by_name TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS attendance_events (
+      id TEXT PRIMARY KEY,
+      import_id TEXT REFERENCES attendance_imports(id) ON DELETE CASCADE,
+      source_label TEXT NOT NULL DEFAULT '主门禁',
+      dedupe_key TEXT NOT NULL UNIQUE,
+      employee_no TEXT NOT NULL DEFAULT '',
+      person_name TEXT NOT NULL DEFAULT '',
+      card_no TEXT NOT NULL DEFAULT '',
+      major_type TEXT NOT NULL DEFAULT '事件',
+      minor_type TEXT NOT NULL DEFAULT '',
+      category TEXT NOT NULL CHECK (category IN ('attendance_pass', 'card_pass', 'auth_fail', 'device_alert', 'device_ops', 'exit_button', 'door_event')),
+      event_time TEXT NOT NULL,
+      event_date TEXT NOT NULL,
+      event_hour INTEGER NOT NULL CHECK (event_hour BETWEEN 0 AND 23),
+      event_ts INTEGER NOT NULL,
+      remote_host TEXT NOT NULL DEFAULT '',
+      door_no TEXT NOT NULL DEFAULT '',
+      reader_no TEXT NOT NULL DEFAULT '',
+      direction TEXT NOT NULL DEFAULT '',
+      attendance_state TEXT NOT NULL DEFAULT '未定义',
+      serial_no TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS attendance_events_date_idx ON attendance_events(event_date DESC, event_ts DESC);
+    CREATE INDEX IF NOT EXISTS attendance_events_category_idx ON attendance_events(category, event_date DESC);
+    CREATE INDEX IF NOT EXISTS attendance_events_person_idx ON attendance_events(person_name, event_date DESC);
+    CREATE INDEX IF NOT EXISTS attendance_events_import_idx ON attendance_events(import_id);
+
+    CREATE TABLE IF NOT EXISTS facility_records (
+      id TEXT PRIMARY KEY,
+      laboratory_id TEXT REFERENCES laboratories(id) ON DELETE SET NULL,
+      laboratory_name TEXT NOT NULL DEFAULT '公共区域',
+      category TEXT NOT NULL CHECK (category IN ('electricity', 'safety', 'repair', 'environment')),
+      title TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('normal', 'attention', 'pending', 'in_progress', 'resolved')),
+      metric_value TEXT NOT NULL DEFAULT '',
+      metric_unit TEXT NOT NULL DEFAULT '',
+      cost REAL NOT NULL DEFAULT 0 CHECK (cost >= 0),
+      record_date TEXT NOT NULL,
+      handler TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      created_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS facility_records_date_idx ON facility_records(record_date DESC, created_at DESC);
+    CREATE INDEX IF NOT EXISTS facility_records_lab_cat_idx ON facility_records(laboratory_id, category);
+
+    CREATE TABLE IF NOT EXISTS attendance_roster (
+      id TEXT PRIMARY KEY,
+      student_name TEXT NOT NULL,
+      student_no TEXT NOT NULL DEFAULT '',
+      employee_no TEXT NOT NULL DEFAULT '',
+      advisor_name TEXT NOT NULL DEFAULT '',
+      advisor_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      degree_level TEXT NOT NULL DEFAULT '硕士',
+      is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+      notes TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS attendance_roster_advisor_idx ON attendance_roster(advisor_name, advisor_user_id);
+    CREATE INDEX IF NOT EXISTS attendance_roster_name_idx ON attendance_roster(student_name, employee_no);
   `);
 
   migrateDatabase(database);
   if (seedReferenceData || seedUsers) seedDatabase(database, { includeUsers: seedUsers });
+  if (seedDemoOperations) seedDemoOperationsData(database);
   return database;
 }
 
@@ -622,6 +705,96 @@ function migrateDatabase(database) {
           END;
         `);
       }
+    },
+    {
+      version: "20261224_attendance_and_property",
+      run() {
+        database.exec(`
+          CREATE TABLE IF NOT EXISTS attendance_imports (
+            id TEXT PRIMARY KEY,
+            file_name TEXT NOT NULL,
+            sheet_name TEXT NOT NULL DEFAULT '',
+            source_label TEXT NOT NULL DEFAULT '主门禁',
+            total_rows INTEGER NOT NULL DEFAULT 0,
+            inserted_rows INTEGER NOT NULL DEFAULT 0,
+            duplicate_rows INTEGER NOT NULL DEFAULT 0,
+            skipped_rows INTEGER NOT NULL DEFAULT 0,
+            date_from TEXT NOT NULL DEFAULT '',
+            date_to TEXT NOT NULL DEFAULT '',
+            uploaded_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+            uploaded_by_name TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS attendance_events (
+            id TEXT PRIMARY KEY,
+            import_id TEXT REFERENCES attendance_imports(id) ON DELETE CASCADE,
+            source_label TEXT NOT NULL DEFAULT '主门禁',
+            dedupe_key TEXT NOT NULL UNIQUE,
+            employee_no TEXT NOT NULL DEFAULT '',
+            person_name TEXT NOT NULL DEFAULT '',
+            card_no TEXT NOT NULL DEFAULT '',
+            major_type TEXT NOT NULL DEFAULT '事件',
+            minor_type TEXT NOT NULL DEFAULT '',
+            category TEXT NOT NULL CHECK (category IN ('attendance_pass', 'card_pass', 'auth_fail', 'device_alert', 'device_ops', 'exit_button', 'door_event')),
+            event_time TEXT NOT NULL,
+            event_date TEXT NOT NULL,
+            event_hour INTEGER NOT NULL CHECK (event_hour BETWEEN 0 AND 23),
+            event_ts INTEGER NOT NULL,
+            remote_host TEXT NOT NULL DEFAULT '',
+            door_no TEXT NOT NULL DEFAULT '',
+            reader_no TEXT NOT NULL DEFAULT '',
+            direction TEXT NOT NULL DEFAULT '',
+            attendance_state TEXT NOT NULL DEFAULT '未定义',
+            serial_no TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS attendance_events_date_idx ON attendance_events(event_date DESC, event_ts DESC);
+          CREATE INDEX IF NOT EXISTS attendance_events_category_idx ON attendance_events(category, event_date DESC);
+          CREATE INDEX IF NOT EXISTS attendance_events_person_idx ON attendance_events(person_name, event_date DESC);
+          CREATE INDEX IF NOT EXISTS attendance_events_import_idx ON attendance_events(import_id);
+          CREATE TABLE IF NOT EXISTS facility_records (
+            id TEXT PRIMARY KEY,
+            laboratory_id TEXT REFERENCES laboratories(id) ON DELETE SET NULL,
+            laboratory_name TEXT NOT NULL DEFAULT '公共区域',
+            category TEXT NOT NULL CHECK (category IN ('electricity', 'safety', 'repair', 'environment')),
+            title TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('normal', 'attention', 'pending', 'in_progress', 'resolved')),
+            metric_value TEXT NOT NULL DEFAULT '',
+            metric_unit TEXT NOT NULL DEFAULT '',
+            cost REAL NOT NULL DEFAULT 0 CHECK (cost >= 0),
+            record_date TEXT NOT NULL,
+            handler TEXT NOT NULL DEFAULT '',
+            notes TEXT NOT NULL DEFAULT '',
+            created_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS facility_records_date_idx ON facility_records(record_date DESC, created_at DESC);
+          CREATE INDEX IF NOT EXISTS facility_records_lab_cat_idx ON facility_records(laboratory_id, category);
+        `);
+      }
+    },
+    {
+      version: "20261224_attendance_roster_and_advisors",
+      run() {
+        database.exec(`
+          CREATE TABLE IF NOT EXISTS attendance_roster (
+            id TEXT PRIMARY KEY,
+            student_name TEXT NOT NULL,
+            student_no TEXT NOT NULL DEFAULT '',
+            employee_no TEXT NOT NULL DEFAULT '',
+            advisor_name TEXT NOT NULL DEFAULT '',
+            advisor_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+            degree_level TEXT NOT NULL DEFAULT '硕士',
+            is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS attendance_roster_advisor_idx ON attendance_roster(advisor_name, advisor_user_id);
+          CREATE INDEX IF NOT EXISTS attendance_roster_name_idx ON attendance_roster(student_name, employee_no);
+        `);
+      }
     }
   ];
 
@@ -690,6 +863,168 @@ function seedDatabase(database, { includeUsers = true } = {}) {
       VALUES (?, ?, ?, ?, ?, 1, ?, ?)
     `).run(randomUUID(), "3楼会议室", "MEETING-3F", 12, "3楼", now, now);
 
+    database.exec("COMMIT");
+  } catch (error) {
+    database.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+function seedDemoOperationsData(database) {
+  const alreadySeeded = database.prepare("SELECT value FROM app_settings WHERE key = 'demo_operations_seeded'").get();
+  const rosterAlreadySeeded = database.prepare("SELECT value FROM app_settings WHERE key = 'demo_roster_seeded'").get();
+  if (alreadySeeded?.value === "1" && rosterAlreadySeeded?.value === "1") return;
+  const hasImports = database.prepare("SELECT COUNT(*) AS count FROM attendance_imports").get().count > 0;
+  const hasRoster = database.prepare("SELECT COUNT(*) AS count FROM attendance_roster").get().count > 0;
+  const now = new Date();
+  const nowIso = now.toISOString();
+
+  function formatDayOffset(daysAgo) {
+    const d = new Date(now.getTime() - daysAgo * 86_400_000);
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: "Asia/Shanghai",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit"
+    }).formatToParts(d);
+    const map = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+    return `${map.year}-${map.month}-${map.day}`;
+  }
+
+  database.exec("BEGIN IMMEDIATE");
+  try {
+    if (!hasImports) {
+      const importId = randomUUID();
+      const sourceLabel = "主门禁 · 1号门";
+      const demoMembers = [
+        { no: "101", name: "示例成员01", days: [13, 12, 11, 10, 9, 7, 6, 5, 4, 3, 2, 1, 0], late: true },
+        { no: "102", name: "示例成员02", days: [13, 12, 10, 9, 8, 6, 5, 4, 2, 1, 0], late: true },
+        { no: "103", name: "示例成员03", days: [12, 11, 10, 8, 6, 5, 4, 3, 1, 0], late: false },
+        { no: "104", name: "示例成员04", days: [13, 11, 9, 7, 6, 4, 3, 2, 0], late: false },
+        { no: "105", name: "示例成员05", days: [12, 10, 9, 6, 5, 3, 2, 1], late: true },
+        { no: "106", name: "示例成员06", days: [11, 9, 7, 5, 4, 2, 1, 0], late: false },
+        { no: "107", name: "示例成员07", days: [10, 8, 6, 4, 2, 0], late: false },
+        { no: "108", name: "示例成员08", days: [9, 6, 4, 3, 1], late: false }
+      ];
+      const events = [];
+      let serial = 1;
+      const addEvent = (daysAgo, clock, fields) => {
+        const eventDate = formatDayOffset(daysAgo);
+        const eventTime = `${eventDate} ${clock}`;
+        const eventHour = Number(clock.slice(0, 2));
+        const eventTs = Date.parse(`${eventDate}T${clock}+08:00`);
+        events.push({
+          id: randomUUID(),
+          dedupeKey: `demo-${serial}`,
+          employeeNo: fields.employeeNo || "",
+          personName: fields.personName || "",
+          cardNo: fields.cardNo || "",
+          majorType: fields.majorType || "事件",
+          minorType: fields.minorType || "人脸认证通过",
+          category: fields.category || "attendance_pass",
+          eventTime,
+          eventDate,
+          eventHour,
+          eventTs,
+          doorNo: fields.doorNo ?? "1",
+          readerNo: fields.readerNo ?? "1",
+          direction: fields.direction ?? "IN",
+          attendanceState: fields.attendanceState || "未定义",
+          serialNo: String(serial++)
+        });
+      };
+
+      for (let d = 13; d >= 0; d -= 1) {
+        demoMembers.forEach((member, idx) => {
+          if (!member.days.includes(d)) return;
+          const morningMin = String(15 + ((d * 7 + idx * 11) % 42)).padStart(2, "0");
+          const morningHour = idx % 3 === 0 ? "08" : "09";
+          addEvent(d, `${morningHour}:${morningMin}:12`, { employeeNo: member.no, personName: member.name, attendanceState: "上班" });
+          // Simulate Hikvision rapid 2-second burst punch to showcase automatic 60s deduplication.
+          if ((d + idx) % 3 === 0) {
+            addEvent(d, `${morningHour}:${morningMin}:14`, { employeeNo: member.no, personName: member.name, attendanceState: "上班" });
+          }
+          if ((d + idx) % 2 === 0) {
+            const noonMin = String(10 + ((d * 5 + idx * 13) % 45)).padStart(2, "0");
+            addEvent(d, `13:${noonMin}:08`, { employeeNo: member.no, personName: member.name, attendanceState: "上班" });
+          }
+          const leaveHour = member.late && (d + idx) % 2 === 0 ? (idx === 0 && d % 4 === 0 ? "23" : "21") : "18";
+          const leaveMin = String(10 + ((d * 9 + idx * 7) % 46)).padStart(2, "0");
+          addEvent(d, `${leaveHour}:${leaveMin}:26`, { employeeNo: member.no, personName: member.name, attendanceState: "下班" });
+        });
+
+        // Exit button and unbound card passes
+        addEvent(d, "12:18:04", { minorType: "开门按钮按下", category: "exit_button", readerNo: "", direction: "" });
+        addEvent(d, "17:52:30", { minorType: "开门按钮按下", category: "exit_button", readerNo: "", direction: "" });
+        if (d % 2 === 0) {
+          addEvent(d, "14:22:15", { cardNo: "DEMO-CARD-0001", minorType: "合法卡认证通过", category: "card_pass" });
+        }
+        if (d % 3 === 0) {
+          addEvent(d, "16:08:40", { minorType: "人脸认证失败", category: "auth_fail" });
+        }
+        if (d === 12 || d === 5 || d === 1) {
+          addEvent(d, "03:20:10", { majorType: "异常", minorType: "网络断开", category: "device_alert", doorNo: "", readerNo: "", direction: "" });
+          addEvent(d, "03:20:32", { majorType: "异常", minorType: "网络恢复", category: "device_alert", doorNo: "", readerNo: "", direction: "" });
+        }
+        if (d === 8) {
+          addEvent(d, "10:15:00", { majorType: "报警", minorType: "设备防拆报警", category: "device_alert", doorNo: "", readerNo: "", direction: "" });
+        }
+      }
+      // Include two fictional test-account entries to showcase the "exclude test account" switch.
+      addEvent(12, "12:48:17", { employeeNo: "1", personName: "测试", attendanceState: "未定义" });
+      addEvent(12, "13:05:51", { employeeNo: "1", personName: "测试", attendanceState: "上班" });
+
+      const dateFrom = formatDayOffset(13);
+      const dateTo = formatDayOffset(0);
+      database.prepare(`
+        INSERT INTO attendance_imports (
+          id, file_name, sheet_name, source_label, total_rows, inserted_rows, duplicate_rows, skipped_rows,
+          date_from, date_to, uploaded_by_user_id, uploaded_by_name, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, NULL, ?, ?)
+      `).run(importId, "示例门禁考勤数据_近14天.xlsx", "事件列表", sourceLabel, events.length, events.length, dateFrom, dateTo, "本地演示数据", nowIso);
+
+      const insertEvent = database.prepare(`
+        INSERT OR IGNORE INTO attendance_events (
+          id, import_id, source_label, dedupe_key, employee_no, person_name, card_no,
+          major_type, minor_type, category, event_time, event_date, event_hour, event_ts,
+          remote_host, door_no, reader_no, direction, attendance_state, serial_no, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?)
+      `);
+      for (const item of events) {
+        insertEvent.run(
+          item.id, importId, sourceLabel, item.dedupeKey, item.employeeNo, item.personName, item.cardNo,
+          item.majorType, item.minorType, item.category, item.eventTime, item.eventDate, item.eventHour, item.eventTs,
+          item.doorNo, item.readerNo, item.direction, item.attendanceState, item.serialNo, nowIso
+        );
+      }
+    }
+
+    if (!hasRoster && rosterAlreadySeeded?.value !== "1") {
+      const demoRoster = [
+        { name: "示例成员01", studentNo: "DEMO101", employeeNo: "101", advisor: "示例导师甲", level: "博士" },
+        { name: "示例成员02", studentNo: "DEMO102", employeeNo: "102", advisor: "示例导师甲", level: "硕士" },
+        { name: "示例成员03", studentNo: "DEMO103", employeeNo: "103", advisor: "示例导师甲", level: "硕士" },
+        { name: "示例成员04", studentNo: "DEMO104", employeeNo: "104", advisor: "示例导师甲", level: "博士" },
+        { name: "示例成员09", studentNo: "DEMO105", employeeNo: "109", advisor: "示例导师甲", level: "硕士" },
+        { name: "示例成员05", studentNo: "DEMO106", employeeNo: "105", advisor: "示例导师乙", level: "硕士" },
+        { name: "示例成员06", studentNo: "DEMO107", employeeNo: "106", advisor: "示例导师乙", level: "博士" },
+        { name: "示例成员07", studentNo: "DEMO108", employeeNo: "107", advisor: "示例导师乙", level: "硕士" },
+        { name: "示例成员08", studentNo: "DEMO109", employeeNo: "108", advisor: "示例导师乙", level: "硕士" },
+        { name: "示例成员10", studentNo: "DEMO110", employeeNo: "110", advisor: "示例导师乙", level: "博士" }
+      ];
+      const insertRoster = database.prepare(`
+        INSERT INTO attendance_roster (
+          id, student_name, student_no, employee_no, advisor_name, advisor_user_id,
+          degree_level, is_active, notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, NULL, ?, 1, '本地演示示例名单', ?, ?)
+      `);
+      for (const item of demoRoster) {
+        insertRoster.run(randomUUID(), item.name, item.studentNo, item.employeeNo, item.advisor, item.level, nowIso, nowIso);
+      }
+    }
+
+    database.prepare("INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES ('demo_operations_seeded', '1', ?)").run(nowIso);
+    database.prepare("INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES ('demo_roster_seeded', '1', ?)").run(nowIso);
     database.exec("COMMIT");
   } catch (error) {
     database.exec("ROLLBACK");

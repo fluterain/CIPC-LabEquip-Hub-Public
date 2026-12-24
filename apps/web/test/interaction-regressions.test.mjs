@@ -206,22 +206,33 @@ test("stale initial data load cannot reenter after a completed logout", async ()
 });
 
 for (const tagName of ["v1.4.13", "1.4.13"]) test(`manual upgrade works without a current Git checkout (${tagName})`, () => {
-  const h = harness({ updateInfo: { updateAvailable: true, latestVersion: "1.4.13", tagName }, updateStatus: null });
+  const h = harness({ updateInfo: { updateAvailable: true, latestVersion: "1.4.13", tagName, repository: "lab-team/custom-releases" }, updateStatus: null });
   h.run(functionSource("renderUpdateCenter")); h.context.renderUpdateCenter();
   const command = h.node("#update-manual-command").textContent;
   assert.ok(command.startsWith(`VERSION=${tagName}\n`));
   assert.match(command, /curl -fL --retry 3/);
-  assert.match(command, /&&\nsudo bash/); // A failed fetch must not execute an old temp script.
+  assert.ok(command.includes("UPDATE_REPOSITORY='lab-team/custom-releases'"));
+  assert.ok(command.includes("raw.githubusercontent.com/$UPDATE_REPOSITORY/$VERSION/"));
+  assert.ok(command.includes('&&\nsudo env UPDATE_REPOSITORY="$UPDATE_REPOSITORY" bash')); // Only run the script after a successful fetch.
   assert.doesNotMatch(command, /git (?:fetch|show)|cd \/opt/);
   assert.equal(h.node("#update-manual-copy").disabled, false);
 });
 
 test("manual upgrade command rejects mismatched or shell-bearing tags", () => {
   for (const tagName of ["v1.4.12", "v1.4.13; echo unexpected"]) {
-    const h = harness({ updateInfo: { updateAvailable: true, latestVersion: "1.4.13", tagName }, updateStatus: null });
+    const h = harness({ updateInfo: { updateAvailable: true, latestVersion: "1.4.13", tagName, repository: "lab-team/custom-releases" }, updateStatus: null });
     h.run(functionSource("renderUpdateCenter")); h.context.renderUpdateCenter();
     assert.equal(h.node("#update-manual-copy").disabled, true);
     assert.doesNotMatch(h.node("#update-manual-command").textContent, /VERSION=/);
+  }
+});
+
+test("manual upgrade requires a valid source repository", () => {
+  for (const repository of [undefined, "missing-owner", "lab/team'"]) {
+    const h = harness({ updateInfo: { updateAvailable: true, latestVersion: "1.4.13", tagName: "v1.4.13", repository }, updateStatus: null });
+    h.run(functionSource("renderUpdateCenter")); h.context.renderUpdateCenter();
+    assert.equal(h.node("#update-manual-copy").disabled, true);
+    assert.doesNotMatch(h.node("#update-manual-command").textContent, /curl/);
   }
 });
 

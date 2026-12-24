@@ -39,12 +39,19 @@ function auditCsv(rows) {
   ].map((row) => row.map(csvCell).join(",")).join("\r\n")}`;
 }
 
-export async function readJson(request) {
+function attendanceCsv(rows) {
+  return `\ufeff${[
+    ["时间", "工号", "姓名", "卡号", "事件主类型", "事件次类型", "分类", "考勤状态", "门禁点位", "流水号"],
+    ...rows.map((row) => [row.eventTime, row.employeeNo, row.personName, row.cardNo, row.majorType, row.minorType, row.category, row.attendanceState, row.sourceLabel, row.serialNo])
+  ].map((row) => row.map(csvCell).join(",")).join("\r\n")}`;
+}
+
+export async function readJson(request, { maxBytes = 1_000_000 } = {}) {
   const chunks = [];
   let size = 0;
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > 1_000_000) throw new AppError(413, "PAYLOAD_TOO_LARGE", "请求内容过大");
+    if (size > maxBytes) throw new AppError(413, "PAYLOAD_TOO_LARGE", "请求内容过大");
     chunks.push(chunk);
   }
   if (!chunks.length) return {};
@@ -311,6 +318,128 @@ export function createApp(service, {
         return;
       }
 
+      if (request.method === "GET" && url.pathname === "/api/dashboard/summary") {
+        const user = requireUser(request);
+        sendJson(response, 200, {
+          data: service.getDashboardSummary({
+            range: url.searchParams.get("range") || "30d",
+            laboratoryId: url.searchParams.get("laboratoryId") || "",
+            dedupe: url.searchParams.get("dedupe") !== "false",
+            excludeTest: url.searchParams.get("excludeTest") !== "false"
+          }, user)
+        }, corsHeaders);
+        return;
+      }
+
+      if (request.method === "GET" && url.pathname === "/api/attendance/report") {
+        const user = requireUser(request);
+        sendJson(response, 200, {
+          data: service.getAttendanceReport({
+            month: url.searchParams.get("month") || "",
+            dateFrom: url.searchParams.get("dateFrom") || "",
+            dateTo: url.searchParams.get("dateTo") || "",
+            advisor: url.searchParams.get("advisor") || "",
+            query: url.searchParams.get("q") || ""
+          }, user)
+        }, corsHeaders);
+        return;
+      }
+
+      if (request.method === "GET" && url.pathname === "/api/attendance/roster") {
+        requireUser(request);
+        sendJson(response, 200, {
+          data: service.listAttendanceRoster({ includeInactive: url.searchParams.get("includeInactive") === "true" })
+        }, corsHeaders);
+        return;
+      }
+
+      if (request.method === "POST" && url.pathname === "/api/attendance/roster") {
+        const actor = requireUser(request);
+        sendJson(response, 201, { data: service.createAttendanceRosterEntry(await readJson(request), actor) }, corsHeaders);
+        return;
+      }
+
+      if (request.method === "POST" && url.pathname === "/api/attendance/roster/import") {
+        const actor = requireUser(request);
+        const input = await readJson(request, { maxBytes: 15_000_000 });
+        sendJson(response, 201, { data: service.importAttendanceRoster(input, actor) }, corsHeaders);
+        return;
+      }
+
+      const rosterMatch = url.pathname.match(/^\/api\/attendance\/roster\/([^/]+)$/);
+      if (request.method === "PATCH" && rosterMatch) {
+        const actor = requireUser(request);
+        sendJson(response, 200, { data: service.updateAttendanceRosterEntry(decodeURIComponent(rosterMatch[1]), await readJson(request), actor) }, corsHeaders);
+        return;
+      }
+
+      if (request.method === "DELETE" && rosterMatch) {
+        const actor = requireUser(request);
+        sendJson(response, 200, { data: service.deleteAttendanceRosterEntry(decodeURIComponent(rosterMatch[1]), actor) }, corsHeaders);
+        return;
+      }
+
+      if (request.method === "GET" && url.pathname === "/api/attendance/summary") {
+        requireUser(request);
+        sendJson(response, 200, {
+          data: service.getAttendanceSummary({
+            dateFrom: url.searchParams.get("dateFrom") || "",
+            dateTo: url.searchParams.get("dateTo") || "",
+            query: url.searchParams.get("q") || "",
+            sourceLabel: url.searchParams.get("sourceLabel") || "",
+            dedupe: url.searchParams.get("dedupe") !== "false",
+            excludeTest: url.searchParams.get("excludeTest") !== "false"
+          })
+        }, corsHeaders);
+        return;
+      }
+
+      if (request.method === "GET" && url.pathname === "/api/attendance/events") {
+        requireUser(request);
+        sendJson(response, 200, {
+          data: service.listAttendanceEvents(listFilters(url, {
+            query: url.searchParams.get("q") || "",
+            category: url.searchParams.get("category") || "",
+            sourceLabel: url.searchParams.get("sourceLabel") || "",
+            excludeTest: url.searchParams.get("excludeTest") === "true"
+          }))
+        }, corsHeaders);
+        return;
+      }
+
+      if (request.method === "GET" && url.pathname === "/api/attendance/events.csv") {
+        requireUser(request);
+        const rows = service.listAttendanceEvents(listFilters(url, {
+          paginated: false,
+          query: url.searchParams.get("q") || "",
+          category: url.searchParams.get("category") || "",
+          sourceLabel: url.searchParams.get("sourceLabel") || "",
+          excludeTest: url.searchParams.get("excludeTest") === "true"
+        }));
+        sendText(response, 200, attendanceCsv(rows), { ...corsHeaders, "Content-Disposition": `attachment; filename=attendance-events-${new Date().toISOString().slice(0, 10)}.csv` });
+        return;
+      }
+
+      if (request.method === "GET" && url.pathname === "/api/attendance/imports") {
+        requireUser(request);
+        sendJson(response, 200, { data: service.listAttendanceImports() }, corsHeaders);
+        return;
+      }
+
+      if (request.method === "POST" && url.pathname === "/api/attendance/import") {
+        const actor = requireUser(request);
+        const input = await readJson(request, { maxBytes: 15_000_000 });
+        sendJson(response, 201, { data: service.importAttendance(input, actor) }, corsHeaders);
+        return;
+      }
+
+      const attendanceImportMatch = url.pathname.match(/^\/api\/attendance\/imports\/([^/]+)$/);
+      if (request.method === "DELETE" && attendanceImportMatch) {
+        const actor = requireUser(request);
+        sendJson(response, 200, { data: service.deleteAttendanceImport(decodeURIComponent(attendanceImportMatch[1]), actor) }, corsHeaders);
+        return;
+      }
+
       if (request.method === "GET" && url.pathname === "/api/audit-logs") {
         const user = requireUser(request);
         sendJson(response, 200, { data: service.listAuditLogs(user, listFilters(url, {
@@ -486,7 +615,7 @@ export function startServer({
   port = Number(process.env.API_PORT || 4000),
   seedUsers = process.env.SEED_DEMO_USERS === "true" || process.env.NODE_ENV !== "production"
 } = {}) {
-  const database = createDatabase(dataFile, { seedReferenceData: true, seedUsers });
+  const database = createDatabase(dataFile, { seedReferenceData: true, seedUsers, seedDemoOperations: seedUsers && dataFile !== ":memory:" });
   const service = createService(database);
   const updateManager = process.env.UPDATE_ENABLED === "true" ? createUpdateManager({
     repository: process.env.UPDATE_REPOSITORY,

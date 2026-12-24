@@ -2,14 +2,18 @@
 
 实验室资源平台是实验室内部的设备台账、设备/会议室预约、维修保养、采购记录和操作审计平台。
 
-- 最新代码版本：`v1.4.14`
-- 推荐部署环境：Ubuntu 22.04 / 24.04 LTS，Node.js 22，Docker Engine + Compose
+- 最新代码版本：`v1.5.0`
+- 推荐部署环境：Ubuntu 22.04 / 24.04 LTS，Node.js 22-24，Docker Engine + Compose
 - 推荐使用方式：校内局域网部署，不开放公网 API
 - 数据存储：单机 SQLite，生产数据与代码目录分离
 
-> `v1.4.14` 已正式发布，包含“新增设备”交互式教程和认证、升级、代理、预约链路稳定性修复。公网生产已完成 `v1.4.14` 切换并通过 API、Web、升级状态和静态资源版本核验；新部署固定使用 `v1.4.14` 标签。版本差异见 [版本矩阵](docs/VERSION_MATRIX.md)。
+> `v1.5.0` 已正式发布，新增实验室运行统计总览、人员考勤统计（管理总表、导师分表、四列名单与海康门禁表原生导入）、全站浅色/深蓝切换，以及 Dockge 从 GitHub 一键升级脚本；新部署与升级固定使用 `v1.5.0` 标签。版本差异见 [版本矩阵](docs/VERSION_MATRIX.md)，Dockge 升级见 [老师服务器升级与考勤导入手册](docs/TEACHER_UPGRADE_GUIDE_v1.5.0.md)。
 
-## 系统结构
+## Ubuntu 22.04 上用 Dockge 部署（实验室端口 5255）
+
+本次实验室重新部署使用独立的 Dockge 栈。网页入口为 `http://服务器固定内网IP:5255`，API 和 Nginx 均由 Compose 管理。按 [Dockge 部署单](deploy/dockge/README.md) 填写实验室 Wi-Fi 网段，迁入旧 SQLite 快照后启动。维护者可以在源码根目录运行 `python3 scripts/package-dockge.py` 生成可交付的栈目录压缩包及 SHA-256 校验文件。
+
+## 原 systemd 部署的系统结构
 
 ```text
 校内浏览器
@@ -23,7 +27,7 @@ API 不监听局域网网卡，浏览器只能通过 Nginx 访问。数据库、
 
 ---
 
-# Ubuntu 校内局域网部署
+# Ubuntu 校内局域网部署（原 systemd 方案，端口 8080）
 
 以下步骤适用于一台全新的 Ubuntu 22.04/24.04 机房主机。需要具有 `sudo` 权限，并确保主机能够访问 GitHub、NodeSource 和 Docker 软件源。
 
@@ -103,7 +107,7 @@ sudo usermod -aG docker "$USER"
 ```bash
 sudo install -d -m 0755 -o "$USER" -g "$USER" /opt/cipc-labequip
 
-git clone --branch v1.4.14 --depth 1 \
+git clone --branch v1.5.0 --depth 1 \
   https://github.com/fluterain/CIPC-LabEquip-Hub-Public.git \
   /opt/cipc-labequip/current
 
@@ -292,6 +296,8 @@ sudo -u cipc-labequip /usr/bin/node scripts/backup-db.mjs \
 
 ## 日常更新
 
+校内和 VPS 部署均从 `fluterain/CIPC-LabEquip-Hub-Public` 获取正式版本。使用旧版源码包或已安装服务的站点，请按[已有部署的更新仓库设置](docs/RELEASE_AND_MIGRATION.md#update-repository)核对更新来源。
+
 更新前先创建数据库备份。代码建议以新的 Git 标签发布，不直接在服务器编辑源码。更新后依次执行：
 
 ```bash
@@ -339,7 +345,7 @@ curl -v http://127.0.0.1:4000/api/health
 
 从 v1.4.0 起，学校部署可以安装一次 `cipc-labequip-upgrade.path`。开发者在“系统升级”页面检查正式稳定版后，服务器会自动完成数据库备份、下载、测试、切换和健康检查。升级代理由 systemd 独立运行，网页不会直接执行服务器命令。
 
-已经部署 v1.3.0 及之后版本的学校，可直接执行 [v1.4.14 一键升级命令](docs/RELEASE_AND_MIGRATION.md#upgrade-v1-4-14)。命令固定从 GitHub `v1.4.14` 标签下载入口，不要求理解 Git；升级前后检查、日志查看和失败处理见 [发布、迁移与部署流程](docs/RELEASE_AND_MIGRATION.md) 以及 [局域网部署说明](deploy/lan/README.md)。数据库回滚仍需管理员按备份恢复流程显式执行。
+已经部署 v1.3.0 及之后版本的学校，可直接执行 [v1.4.14 一键升级命令](docs/RELEASE_AND_MIGRATION.md#upgrade-v1-4-14)。命令固定从 GitHub `v1.4.14` 标签下载入口，不要求老师理解 Git；升级前后检查、日志查看和失败处理见 [发布、迁移与部署流程](docs/RELEASE_AND_MIGRATION.md) 以及 [局域网部署说明](deploy/lan/README.md)。数据库回滚仍需管理员按备份恢复流程显式执行。
 
 ## 本地开发
 
@@ -359,6 +365,8 @@ pnpm check
 
 ## 版本与文档
 
+- [v1.5.0 发布说明](docs/RELEASE_NOTES_v1.5.0.md)
+- [v1.5.0 老师服务器升级与考勤导入手册](docs/TEACHER_UPGRADE_GUIDE_v1.5.0.md)
 - [v1.4.14 发布说明](docs/RELEASE_NOTES_v1.4.14.md)
 - [v1.4.13 发布说明](docs/RELEASE_NOTES_v1.4.13.md)
 - [v1.4.12 发布说明](docs/RELEASE_NOTES_v1.4.12.md)

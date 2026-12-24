@@ -1,0 +1,68 @@
+services:
+  api:
+    image: node:22-bookworm
+    restart: unless-stopped
+    network_mode: host
+    user: "1000:1000"
+    working_dir: /app
+    environment:
+      NODE_ENV: production
+      API_PORT: "4000"
+      DATA_FILE: /data/production.sqlite
+      BACKUP_DIR: /backups
+      BACKUP_RETENTION: "14"
+      SEED_DEMO_USERS: "false"
+      COOKIE_SECURE: "false"
+      TRUST_PROXY: "true"
+      CORS_ORIGINS: http://${LAB_IP:?Fill in LAB_IP}:5255${EXTRA_ORIGINS:+,${EXTRA_ORIGINS}}
+      UPDATE_ENABLED: "false"
+    command: ["sh", "-ec", "umask 077; exec node apps/api/server.mjs"]
+    volumes:
+      - type: bind
+        source: ./runtime
+        target: /app
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: /var/lib/cipc-labequip-dockge/data
+        target: /data
+        bind: { create_host_path: false }
+      - type: bind
+        source: /var/lib/cipc-labequip-dockge/backups
+        target: /backups
+        bind: { create_host_path: false }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/health').then(async r => process.exit(r.ok && (await r.json()).status === 'ok' ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  web:
+    image: nginx:stable-alpine
+    restart: unless-stopped
+    network_mode: host
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      LAB_IP: ${LAB_IP:?Fill in the fixed IPv4 address of the lab server}
+      LAB_WIFI_CIDR: ${LAB_WIFI_CIDR:?Fill in the lab Wi-Fi IPv4 subnet}
+      NGINX_ENVSUBST_FILTER: '^(LAB_IP|LAB_WIFI_CIDR)$$'
+    volumes:
+      - type: bind
+        source: ./runtime/apps/web
+        target: /usr/share/nginx/html
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: ./nginx.conf.template
+        target: /etc/nginx/templates/default.conf.template
+        read_only: true
+        bind: { create_host_path: false }
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:5255/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

@@ -9,7 +9,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=1.4.14" />
+    <link rel="stylesheet" href="./styles.css?v=1.5.0" />
   </head>
   <body class="auth-pending">
     <a class="skip-link" href="#main-content">跳至主内容</a>
@@ -66,9 +66,12 @@
           </button>
         </div>
 
+        <div class="sidebar-nav-scroll">
         <nav class="nav-group">
           <span class="nav-label">工作台</span>
+          <button class="nav-item" data-view="cockpit" type="button"><span class="nav-icon">◈</span>运行统计</button>
           <button class="nav-item active" data-view="overview" type="button"><span class="nav-icon">⌂</span>总览</button>
+          <button class="nav-item" data-view="attendance" type="button"><span class="nav-icon">◴</span>考勤统计</button>
           <button class="nav-item" data-view="calendar" type="button"><span class="nav-icon">◷</span>预约日历</button>
           <button class="nav-item" data-view="my-reservations" type="button"><span class="nav-icon">◉</span>我的预约</button>
           <button class="nav-item" data-view="meeting-rooms" type="button"><span class="nav-icon">▣</span>会议室预约</button>
@@ -87,6 +90,7 @@
           <button class="nav-item" data-view="audit" type="button"><span class="nav-icon">◫</span>操作审计</button>
           <button class="nav-item" data-view="update" type="button"><span class="nav-icon">↻</span>系统升级</button>
         </nav>
+        </div>
 
         <div class="sidebar-footer">
           <button class="help-card" id="open-user-guide" type="button">
@@ -116,7 +120,12 @@
         <header class="topbar">
           <button class="mobile-menu icon-button" aria-label="打开导航" type="button">☰</button>
           <div class="breadcrumb"><span>工作台</span><span>/</span><strong id="breadcrumb-current">总览</strong></div>
-            <div class="topbar-actions">
+          <div class="topbar-actions">
+            <div class="theme-mode-switch" role="group" aria-label="全局色调切换">
+              <button class="theme-mode-btn active" data-cockpit-theme="light" aria-pressed="true" type="button" title="切换为默认浅色风格">浅色</button>
+              <button class="theme-mode-btn" data-cockpit-theme="dark" aria-pressed="false" type="button" title="切换为深蓝大屏风格">深蓝</button>
+            </div>
+            <div class="topbar-divider"></div>
             <div class="notification-wrap"><button class="icon-button notification-button" aria-label="通知" aria-controls="notification-panel" aria-expanded="false" type="button"><span aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 7h18s-3 0-3-7M10 20h4" /></svg></span><i id="notification-dot" hidden></i></button><div class="notification-popover" id="notification-panel" hidden><div class="notification-popover-heading"><strong>通知</strong><button class="notification-close" aria-label="关闭通知" type="button">×</button></div><p id="notification-summary">暂无新通知</p><div id="notification-list"></div></div></div>
             <div class="topbar-divider"></div>
             <div class="avatar avatar-orange" id="topbar-role-avatar">D</div>
@@ -124,6 +133,374 @@
         </header>
 
         <div class="page-content">
+          <section class="workspace-view" id="cockpit-view" aria-label="实验室运行统计">
+            <div class="cockpit-stage">
+              <header class="cockpit-header">
+                <div class="cockpit-title-block">
+                  <p class="cockpit-kicker">LAB STATISTICS</p>
+                  <h1>实验室运行统计 <span>✦</span></h1>
+                  <p class="cockpit-subtitle" id="cockpit-meta-subtitle">汇总人员考勤、仪器设备、空间预约与维保采购情况。</p>
+                </div>
+                <div class="cockpit-controls">
+                  <div class="cockpit-range-group" role="group" aria-label="统计周期">
+                    <button class="cockpit-range-btn" data-cockpit-range="7d" aria-pressed="false" type="button">近 7 天</button>
+                    <button class="cockpit-range-btn active" data-cockpit-range="30d" aria-pressed="true" type="button">近 30 天</button>
+                    <button class="cockpit-range-btn" data-cockpit-range="all" aria-pressed="false" type="button">全部</button>
+                  </div>
+                  <label class="cockpit-select-wrap">
+                    <select id="cockpit-lab-filter" aria-label="按实验室空间筛选">
+                      <option value="">全部实验室</option>
+                    </select>
+                  </label>
+                  <button class="cockpit-action-btn" id="cockpit-open-import" type="button">↑ 导入门禁表</button>
+                  <button class="cockpit-ghost-btn" id="cockpit-fullscreen-toggle" type="button" aria-pressed="false">⛶ 全屏展示</button>
+                </div>
+              </header>
+
+              <section class="cockpit-kpi-band" aria-label="核心统计指标">
+                <article class="cockpit-card cockpit-hero-card">
+                  <div class="cockpit-hero-head">
+                    <div>
+                      <span class="cockpit-card-label" id="cockpit-hero-label">累计到岗人天</span>
+                      <div class="cockpit-hero-number-row">
+                        <strong class="cockpit-hero-value" id="cockpit-kpi-punches">0</strong>
+                        <span class="cockpit-delta-pill" id="cockpit-kpi-punches-note">载入中…</span>
+                      </div>
+                    </div>
+                    <button class="cockpit-link-pill" id="cockpit-jump-attendance" type="button">考勤报告 →</button>
+                  </div>
+                  <div class="cockpit-sparkline-wrap" id="cockpit-sparkline-chart" aria-label="每日到岗人数趋势"></div>
+                </article>
+
+                <article class="cockpit-card cockpit-kpi-card">
+                  <span class="cockpit-icon-badge tone-cyan" aria-hidden="true">◎</span>
+                  <div class="cockpit-kpi-body">
+                    <span class="cockpit-card-label">名单在册学生</span>
+                    <strong class="cockpit-kpi-value" id="cockpit-kpi-people">0 人</strong>
+                    <small class="cockpit-kpi-meta" id="cockpit-kpi-people-meta">管理总表</small>
+                  </div>
+                </article>
+
+                <article class="cockpit-card cockpit-kpi-card">
+                  <span class="cockpit-icon-badge tone-emerald" aria-hidden="true">✓</span>
+                  <div class="cockpit-kpi-body">
+                    <span class="cockpit-card-label">有到岗 / 零打卡</span>
+                    <strong class="cockpit-kpi-value" id="cockpit-kpi-passrate">0 / 0</strong>
+                    <small class="cockpit-kpi-meta" id="cockpit-kpi-passrate-meta">到岗覆盖率 0%</small>
+                  </div>
+                </article>
+
+                <article class="cockpit-card cockpit-kpi-card">
+                  <span class="cockpit-icon-badge tone-indigo" aria-hidden="true">◴</span>
+                  <div class="cockpit-kpi-body">
+                    <span class="cockpit-card-label">门禁识别通过率</span>
+                    <strong class="cockpit-kpi-value" id="cockpit-kpi-latenight">100%</strong>
+                    <small class="cockpit-kpi-meta" id="cockpit-kpi-latenight-meta">认证失败 0 次</small>
+                  </div>
+                </article>
+
+                <article class="cockpit-card cockpit-kpi-card">
+                  <span class="cockpit-icon-badge tone-amber" aria-hidden="true">!</span>
+                  <div class="cockpit-kpi-body">
+                    <span class="cockpit-card-label">门禁终端告警</span>
+                    <strong class="cockpit-kpi-value" id="cockpit-kpi-alerts">0 次</strong>
+                    <small class="cockpit-kpi-meta" id="cockpit-kpi-alerts-meta">断网 / 重启 / 防拆</small>
+                  </div>
+                </article>
+
+                <article class="cockpit-card cockpit-kpi-card">
+                  <span class="cockpit-icon-badge tone-blue" aria-hidden="true">▦</span>
+                  <div class="cockpit-kpi-body">
+                    <span class="cockpit-card-label">仪器设备完好</span>
+                    <strong class="cockpit-kpi-value" id="cockpit-kpi-equipment">0 / 0</strong>
+                    <small class="cockpit-kpi-meta" id="cockpit-kpi-equipment-meta">完好率 100%</small>
+                  </div>
+                </article>
+
+                <article class="cockpit-card cockpit-kpi-card">
+                  <span class="cockpit-icon-badge tone-teal" aria-hidden="true">◷</span>
+                  <div class="cockpit-kpi-body">
+                    <span class="cockpit-card-label">共享预约时长</span>
+                    <strong class="cockpit-kpi-value" id="cockpit-kpi-hours">0h</strong>
+                    <small class="cockpit-kpi-meta" id="cockpit-kpi-hours-meta">设备 0 · 会议室 0</small>
+                  </div>
+                </article>
+
+                <article class="cockpit-card cockpit-kpi-card">
+                  <span class="cockpit-icon-badge tone-rose" aria-hidden="true">⌁</span>
+                  <div class="cockpit-kpi-body">
+                    <span class="cockpit-card-label">在修与保养工单</span>
+                    <strong class="cockpit-kpi-value" id="cockpit-kpi-maint">0 项</strong>
+                    <small class="cockpit-kpi-meta" id="cockpit-kpi-maint-meta">累计维保费用 ¥0</small>
+                  </div>
+                </article>
+
+                <article class="cockpit-card cockpit-kpi-card">
+                  <span class="cockpit-icon-badge tone-violet" aria-hidden="true">↗</span>
+                  <div class="cockpit-kpi-body">
+                    <span class="cockpit-card-label">已验收采购投入</span>
+                    <strong class="cockpit-kpi-value" id="cockpit-kpi-procurement">¥0</strong>
+                    <small class="cockpit-kpi-meta" id="cockpit-kpi-procurement-meta">已验收 0 笔 · 待验收 0 笔</small>
+                  </div>
+                </article>
+              </section>
+
+              <section class="cockpit-mid-grid">
+                <article class="cockpit-card cockpit-chart-card">
+                  <header class="cockpit-panel-head">
+                    <div>
+                      <h2>每日到岗人数趋势</h2>
+                      <p>按自然日统计名单内到岗学生人数（同一人当天只计 1 人次）</p>
+                    </div>
+                    <div class="cockpit-legend">
+                      <span><i class="legend-dot cyan"></i>到岗人数</span>
+                    </div>
+                  </header>
+                  <div class="cockpit-chart-canvas" id="cockpit-daily-chart"></div>
+                </article>
+
+                <article class="cockpit-card cockpit-chart-card">
+                  <header class="cockpit-panel-head">
+                    <div>
+                      <h2>各导师课题组到岗对比</h2>
+                      <p id="cockpit-band-subtitle">按导师汇总累计到岗人天与名单到岗覆盖率</p>
+                    </div>
+                    <div class="cockpit-legend">
+                      <span><i class="legend-dot blue"></i>累计人天</span>
+                      <span><i class="legend-dot emerald"></i>到岗率</span>
+                    </div>
+                  </header>
+                  <div class="cockpit-chart-canvas" id="cockpit-band-chart"></div>
+                </article>
+
+                <article class="cockpit-card cockpit-table-card">
+                  <header class="cockpit-panel-head">
+                    <div>
+                      <h2>各实验室设备与预约</h2>
+                      <p>点击任意实验室可按空间联动查看</p>
+                    </div>
+                    <button class="cockpit-link-pill" id="cockpit-jump-equipment" type="button">设备台账 →</button>
+                  </header>
+                  <div class="cockpit-table-wrap">
+                    <table class="cockpit-table">
+                      <thead>
+                        <tr><th>序号</th><th>实验室空间</th><th>设备可用</th><th>预约</th><th>状态</th></tr>
+                      </thead>
+                      <tbody id="cockpit-lab-matrix"></tbody>
+                    </table>
+                  </div>
+                </article>
+              </section>
+
+              <section class="cockpit-bottom-grid">
+                <article class="cockpit-card cockpit-structure-card">
+                  <header class="cockpit-panel-head">
+                    <div>
+                      <h2>学生到岗情况一览</h2>
+                      <p>按自然日去重统计，零打卡学生以橙色提示</p>
+                    </div>
+                    <span class="cockpit-subtle-badge" id="cockpit-dedupe-badge">同日多次仅计 1 天</span>
+                  </header>
+                  <div class="cockpit-table-wrap">
+                    <table class="cockpit-table cockpit-rank-table">
+                      <thead>
+                        <tr><th>序号</th><th>姓名</th><th>导师</th><th>层次</th><th>到岗天数</th><th>活跃度</th></tr>
+                      </thead>
+                      <tbody id="cockpit-top-members"></tbody>
+                    </table>
+                  </div>
+                </article>
+
+                <article class="cockpit-card cockpit-indicator-card">
+                  <header class="cockpit-panel-head">
+                    <div>
+                      <h2>实验室综合运行清单</h2>
+                      <p>考勤到岗、设备完好、共享预约与维保采购核心指标</p>
+                    </div>
+                    <button class="cockpit-link-pill" id="cockpit-jump-overview" type="button">日常工作台 →</button>
+                  </header>
+                  <div class="cockpit-table-wrap">
+                    <table class="cockpit-table cockpit-indicator-table">
+                      <thead>
+                        <tr><th>序号</th><th>指标项</th><th>模块</th><th>数值</th><th>状态</th><th>说明</th></tr>
+                      </thead>
+                      <tbody id="cockpit-indicators-body"></tbody>
+                    </table>
+                  </div>
+                </article>
+              </section>
+            </div>
+          </section>
+
+          <section class="workspace-view" id="attendance-view">
+            <section class="page-heading no-print">
+              <div>
+                <p class="kicker">ATTENDANCE REPORT</p>
+                <h1>考勤统计 <span>✦</span></h1>
+                <p class="subtitle">按学生名单与导师分组汇总人脸认证到岗天数，同一人同一天只计 1 天；可切换「管理总表」与各「导师分表」查看并导出。</p>
+              </div>
+              <div class="page-heading-actions">
+                <button class="secondary-button" id="attendance-print-report" type="button">打印 / 存为 PDF</button>
+                <button class="secondary-button" id="open-roster-import" type="button">导入学生名单</button>
+                <button class="primary-button" id="open-attendance-import" type="button"><span>↑</span> 导入门禁表</button>
+              </div>
+            </section>
+
+            <div class="attendance-tabs-bar no-print">
+              <div class="calendar-mode-switch" role="tablist" aria-label="考勤功能视图">
+                <button class="view-toggle active" data-attendance-tab="report" role="tab" aria-selected="true" type="button">管理总表</button>
+                <button class="view-toggle" data-attendance-tab="advisor" role="tab" aria-selected="false" type="button">导师分表</button>
+                <button class="view-toggle" data-attendance-tab="roster" role="tab" aria-selected="false" type="button">学生与导师名单</button>
+                <button class="view-toggle" data-attendance-tab="events" role="tab" aria-selected="false" type="button">门禁导入与原始日志</button>
+              </div>
+              <span class="attendance-range-hint" id="attendance-scope-hint">当前视图：管理总表（全实验室）</span>
+            </div>
+
+            <div class="attendance-tab-panel" id="attendance-panel-report" role="tabpanel">
+              <article class="panel att-advisor-picker-card no-print" id="att-advisor-picker-card" hidden>
+                <div class="att-advisor-picker-head">
+                  <div>
+                    <h2>选择导师分表</h2>
+                    <p id="att-advisor-picker-hint">点击任意导师查看对应名下学生的专属考勤分表（含联合指导学生）。</p>
+                  </div>
+                </div>
+                <div class="att-advisor-chips" id="att-advisor-chips" role="group" aria-label="按导师切换分表"></div>
+              </article>
+
+              <article class="panel attendance-filter-card no-print">
+                <form class="attendance-toolbar" id="attendance-report-filter-form">
+                  <label class="directory-select">
+                    <select id="att-report-month" aria-label="按月份快捷选择">
+                      <option value="">自定义日期范围</option>
+                    </select>
+                  </label>
+                  <label class="compact-date"><span>从</span><input id="att-report-date-from" type="date" /></label>
+                  <label class="compact-date"><span>到</span><input id="att-report-date-to" type="date" /></label>
+                  <label class="directory-select" id="att-report-advisor-wrap" hidden>
+                    <select id="att-report-advisor" aria-label="按导师筛选">
+                      <option value="">全部（管理总表）</option>
+                    </select>
+                  </label>
+                  <label class="search-box"><span>⌕</span><input id="att-report-search" type="search" placeholder="搜索学生姓名、学号或导师" /></label>
+                  <button class="primary-button" type="submit">查询</button>
+                  <button class="text-button" id="att-report-reset" type="button">重置</button>
+                  <button class="secondary-button" id="att-report-export-csv" type="button">导出汇总 CSV</button>
+                </form>
+              </article>
+
+              <article class="panel att-report-summary-card">
+                <div class="att-report-bar">
+                  <div>
+                    <h2 id="att-report-title">管理总表</h2>
+                    <p class="att-report-sub">按姓名汇总人脸认证通过记录，同一人同一天只计 1 天。</p>
+                  </div>
+                  <strong class="att-report-period" id="att-report-period">—</strong>
+                </div>
+                <div class="att-report-cards">
+                  <div class="att-stat-box"><span>名单人数</span><b id="att-stat-roster">0</b></div>
+                  <div class="att-stat-box"><span>有到岗记录</span><b id="att-stat-present">0</b></div>
+                  <div class="att-stat-box is-warn"><span>零打卡人数</span><b id="att-stat-zero">0</b></div>
+                  <div class="att-stat-box is-green"><span>累计到岗人天</span><b id="att-stat-persondays">0</b></div>
+                </div>
+                <div class="att-unmatched-banner" id="att-unmatched-banner" hidden></div>
+                <div class="att-unmatched-banner" id="att-no-roster-banner" hidden>当前尚未配置学生与导师名单，已暂按门禁记录中的姓名汇总。管理员可在「学生与导师名单」导入或录入名单，以启用零打卡统计与导师分表。</div>
+              </article>
+
+              <article class="panel att-report-section">
+                <div class="att-report-bar">
+                  <h2>01　个人到岗汇总</h2>
+                  <span class="attendance-range-hint">按自然日去重 · 零打卡以橙色提示</span>
+                </div>
+                <div class="directory-table-wrap">
+                  <table class="directory-table att-summary-table">
+                    <thead>
+                      <tr><th>姓名</th><th>学号</th><th>导师</th><th>层次</th><th>到岗天数</th><th>通过次数</th><th>到岗日期</th></tr>
+                    </thead>
+                    <tbody id="att-report-students-body"></tbody>
+                  </table>
+                </div>
+              </article>
+
+              <article class="panel att-report-section">
+                <h2>02　每日到岗明细</h2>
+                <p class="att-matrix-hint">√ 当天有到岗记录　　— 当天无符合条件的记录　　按月列示，末列为该月所选日期内的到岗天数。</p>
+                <div id="att-report-months-host"></div>
+                <p class="att-report-footer">按自然日统计，含起止日。仅计姓名非空的“事件 / 人脸认证通过”，同一人当天多次只计 1 天。无记录不等于缺勤。<br />按名单列出全部学生；已填门禁工号时同时核对姓名，未填时仅匹配无歧义的姓名。</p>
+              </article>
+            </div>
+
+            <div class="attendance-tab-panel no-print" id="attendance-panel-roster" role="tabpanel" hidden>
+              <article class="panel attendance-panel">
+                <div class="panel-heading">
+                  <div>
+                    <h2>学生与导师考勤名单</h2>
+                    <p>将学生与导师绑定后，导师登录自己的平台账号打开「考勤统计」，系统会自动展示该导师名下学生的分表。</p>
+                  </div>
+                  <div class="page-heading-actions">
+                    <button class="secondary-button" id="roster-tab-import" type="button">↑ 批量导入名单</button>
+                    <button class="primary-button" id="open-roster-form" type="button"><span>＋</span> 新增学生</button>
+                  </div>
+                </div>
+                <div class="directory-toolbar">
+                  <label class="search-box wide-search"><span>⌕</span><input id="roster-search" type="search" placeholder="搜索姓名、学号、门禁工号或导师" /></label>
+                </div>
+                <div class="directory-table-wrap">
+                  <table class="directory-table">
+                    <thead><tr><th>姓名</th><th>学号</th><th>门禁工号</th><th>导师</th><th>关联系统账号</th><th>层次</th><th>备注</th><th></th></tr></thead>
+                    <tbody id="attendance-roster-body"></tbody>
+                  </table>
+                </div>
+              </article>
+            </div>
+
+            <div class="attendance-tab-panel no-print" id="attendance-panel-events" role="tabpanel" hidden>
+              <article class="panel attendance-panel">
+                <div class="attendance-health-grid">
+                  <div class="attendance-subpanel">
+                    <h3>门禁终端异常与识别失败频次</h3>
+                    <div id="attendance-health-list" class="attendance-health-list"></div>
+                  </div>
+                  <div class="attendance-subpanel">
+                    <h3>历史门禁表导入批次</h3>
+                    <div id="attendance-imports-list" class="attendance-imports-list"></div>
+                  </div>
+                </div>
+                <form class="attendance-toolbar" id="attendance-filter-form">
+                  <label class="search-box"><span>⌕</span><input id="attendance-search" type="search" placeholder="搜索姓名、工号、卡号或事件类型" /></label>
+                  <label class="directory-select"><select id="attendance-source-filter" aria-label="按门禁点位筛选"><option value="">全部门禁点位</option></select></label>
+                  <label class="compact-date"><span>从</span><input id="attendance-date-from" type="date" /></label>
+                  <label class="compact-date"><span>到</span><input id="attendance-date-to" type="date" /></label>
+                  <label class="toggle-chip"><input id="attendance-exclude-test-toggle" type="checkbox" checked /><span>隐藏“测试”记录</span></label>
+                  <button class="primary-button" type="submit">筛选</button>
+                  <button class="text-button" id="attendance-filter-reset" type="button">重置</button>
+                  <button class="secondary-button" id="attendance-export-csv" type="button">导出原始 CSV</button>
+                </form>
+                <div class="attendance-events-header">
+                  <h3>原始门禁事件流</h3>
+                  <div class="filter-pills" role="group" aria-label="原始事件分类筛选">
+                    <button class="filter-pill active" data-attendance-category="" aria-pressed="true" type="button">全部</button>
+                    <button class="filter-pill" data-attendance-category="attendance_pass" aria-pressed="false" type="button">人脸认证通过</button>
+                    <button class="filter-pill" data-attendance-category="card_pass" aria-pressed="false" type="button">门禁刷卡</button>
+                    <button class="filter-pill" data-attendance-category="auth_fail" aria-pressed="false" type="button">认证失败</button>
+                    <button class="filter-pill" data-attendance-category="device_alert" aria-pressed="false" type="button">设备告警</button>
+                    <button class="filter-pill" data-attendance-category="exit_button" aria-pressed="false" type="button">按钮出门</button>
+                  </div>
+                </div>
+                <div class="directory-table-wrap">
+                  <table class="directory-table">
+                    <thead><tr><th>时间</th><th>姓名 / 工号</th><th>卡号</th><th>主类型</th><th>事件次类型</th><th>考勤状态</th><th>点位</th></tr></thead>
+                    <tbody id="attendance-events-body"></tbody>
+                  </table>
+                </div>
+                <div class="list-pagination" id="attendance-events-pagination">
+                  <button class="secondary-button" id="attendance-events-prev" type="button">上一页</button>
+                  <span id="attendance-events-page-info">第 1 / 1 页</span>
+                  <button class="secondary-button" id="attendance-events-next" type="button">下一页</button>
+                </div>
+              </article>
+            </div>
+          </section>
+
           <div class="workspace-view active" id="overview-view">
           <section class="page-heading">
             <div>
@@ -281,7 +658,7 @@
 
           <section class="workspace-view" id="audit-view">
             <section class="page-heading"><div><p class="kicker">OPERATION AUDIT</p><h1>操作审计 <span>✦</span></h1><p class="subtitle">筛选、分页和导出设备、成员、预约与系统事件。</p></div><div class="page-heading-actions"><button class="secondary-button" id="audit-export" type="button">导出 CSV ↓</button><button class="secondary-button" id="audit-refresh" type="button">↻ 刷新</button></div></section>
-            <article class="panel audit-panel"><form class="audit-toolbar" id="audit-filter-form"><label class="search-box"><span>⌕</span><input id="audit-query" type="search" placeholder="搜索操作者、对象或摘要" /></label><label class="directory-select"><select id="audit-entity-type" aria-label="审计对象类型"><option value="">全部对象</option><option value="equipment">设备</option><option value="meeting_room">会议室</option><option value="laboratory">实验室</option><option value="reservation">设备预约</option><option value="room_reservation">会议室预约</option><option value="maintenance_record">维修保养</option><option value="procurement_record">采购</option><option value="user">成员</option><option value="system">系统</option></select></label><label class="compact-date"><span>从</span><input id="audit-date-from" type="date" /></label><label class="compact-date"><span>到</span><input id="audit-date-to" type="date" /></label><button class="primary-button" type="submit">筛选</button><button class="text-button" id="audit-reset" type="button">重置</button></form><div class="panel-heading"><div><h2>操作记录</h2><p id="audit-summary">正在加载审计记录</p></div></div><div class="audit-log-list" id="audit-log-list"></div><div class="list-pagination" id="audit-pagination"><button class="secondary-button" id="audit-previous" type="button">上一页</button><span>第 1 / 1 页</span><button class="secondary-button" id="audit-next" type="button">下一页</button></div></article>
+            <article class="panel audit-panel"><form class="audit-toolbar" id="audit-filter-form"><label class="search-box"><span>⌕</span><input id="audit-query" type="search" placeholder="搜索操作者、对象或摘要" /></label><label class="directory-select"><select id="audit-entity-type" aria-label="审计对象类型"><option value="">全部对象</option><option value="equipment">设备</option><option value="meeting_room">会议室</option><option value="laboratory">实验室</option><option value="reservation">设备预约</option><option value="room_reservation">会议室预约</option><option value="maintenance_record">维修保养</option><option value="procurement_record">采购</option><option value="attendance_import">考勤导入</option><option value="attendance_roster">考勤名单</option><option value="user">成员</option><option value="system">系统</option></select></label><label class="compact-date"><span>从</span><input id="audit-date-from" type="date" /></label><label class="compact-date"><span>到</span><input id="audit-date-to" type="date" /></label><button class="primary-button" type="submit">筛选</button><button class="text-button" id="audit-reset" type="button">重置</button></form><div class="panel-heading"><div><h2>操作记录</h2><p id="audit-summary">正在加载审计记录</p></div></div><div class="audit-log-list" id="audit-log-list"></div><div class="list-pagination" id="audit-pagination"><button class="secondary-button" id="audit-previous" type="button">上一页</button><span>第 1 / 1 页</span><button class="secondary-button" id="audit-next" type="button">下一页</button></div></article>
           </section>
         </div>
       </main>
@@ -554,6 +931,67 @@
       </section>
     </div>
 
+    <div class="modal-backdrop" id="roster-modal" aria-hidden="true" inert>
+      <section class="modal record-form-modal" role="dialog" aria-modal="true" aria-labelledby="roster-modal-title">
+        <div class="modal-header"><div><p class="kicker">ATTENDANCE ROSTER</p><h2 id="roster-modal-title">新增考勤学生</h2></div><button class="icon-button close-roster-modal" aria-label="关闭学生名单表单" type="button">×</button></div>
+        <form id="roster-form">
+          <div class="form-row">
+            <label>学生姓名<input id="roster-student-name" type="text" maxlength="100" placeholder="与门禁机姓名一致" required /></label>
+            <label>学号<input id="roster-student-no" type="text" maxlength="64" placeholder="例如：20260001" /></label>
+          </div>
+          <div class="form-row">
+            <label>门禁工号（选填）<input id="roster-employee-no" type="text" maxlength="64" placeholder="填写后同时核对姓名和工号" /></label>
+            <label>培养层次<select id="roster-degree-level"><option value="博士">博士</option><option value="硕士" selected>硕士</option><option value="本科">本科</option><option value="其他">其他</option></select></label>
+          </div>
+          <div class="form-row">
+            <label>导师姓名<input id="roster-advisor-name" type="text" maxlength="100" placeholder="例如：王老师" /></label>
+            <label>关联导师账号（选填）<select id="roster-advisor-user"><option value="">按导师姓名自动匹配</option></select></label>
+          </div>
+          <label>备注<input id="roster-notes" type="text" maxlength="500" placeholder="选填" /></label>
+          <div class="form-note"><span>i</span><span>关联导师账号或保持导师姓名与账号姓名一致后，该导师登录平台即可直接查看自己名下学生的考勤分表。</span></div>
+          <p class="auth-error" id="roster-error" role="alert" hidden></p>
+          <div class="modal-actions"><button class="secondary-button close-roster-modal" type="button">取消</button><button class="primary-button" type="submit">保存学生 <span>→</span></button></div>
+        </form>
+      </section>
+    </div>
+
+    <div class="modal-backdrop" id="roster-import-modal" aria-hidden="true" inert>
+      <section class="modal record-form-modal" role="dialog" aria-modal="true" aria-labelledby="roster-import-title">
+        <div class="modal-header"><div><p class="kicker">ROSTER IMPORT</p><h2 id="roster-import-title">批量导入学生与导师名单</h2></div><button class="icon-button close-roster-import-modal" aria-label="关闭导入名单弹窗" type="button">×</button></div>
+        <form id="roster-import-form">
+          <div class="upload-dropzone" id="roster-dropzone">
+            <input id="roster-import-file" type="file" accept=".xlsx,.csv" required />
+            <div class="upload-dropzone-copy">
+              <strong>点击选择或拖拽学生名单表格</strong>
+              <span id="roster-file-meta">支持 .xlsx / .csv，兼容四列模板（学生姓名、学号、导师姓名、硕士/博士；可选门禁工号、备注）</span>
+            </div>
+          </div>
+          <div class="form-note"><span>i</span><span>按学号或“姓名+导师”自动更新已有记录，不会重复创建；导师姓名若与系统账号姓名一致，会自动绑定查看权限。</span></div>
+          <p class="auth-error" id="roster-import-error" role="alert" hidden></p>
+          <div class="modal-actions"><button class="secondary-button close-roster-import-modal" type="button">取消</button><button class="primary-button" type="submit">解析并导入名单 <span>→</span></button></div>
+        </form>
+      </section>
+    </div>
+
+    <div class="modal-backdrop" id="attendance-import-modal" aria-hidden="true" inert>
+      <section class="modal record-form-modal" role="dialog" aria-modal="true" aria-labelledby="attendance-import-title">
+        <div class="modal-header"><div><p class="kicker">ATTENDANCE IMPORT</p><h2 id="attendance-import-title">导入门禁考勤表</h2></div><button class="icon-button close-attendance-import-modal" aria-label="关闭导入弹窗" type="button">×</button></div>
+        <form id="attendance-import-form">
+          <label>门禁点位名称<input id="attendance-import-source" type="text" maxlength="80" value="主门禁 · 1号门" placeholder="例如：主门禁 · 1号门" required /></label>
+          <div class="upload-dropzone" id="attendance-dropzone">
+            <input id="attendance-import-file" type="file" accept=".xlsx,.csv" required />
+            <div class="upload-dropzone-copy">
+              <strong>点击选择或拖拽海康门禁导出文件</strong>
+              <span id="attendance-file-meta">支持 .xlsx / .csv（最大 10 MB），自动识别《事件列表》15 列字段</span>
+            </div>
+          </div>
+          <div class="form-note"><span>i</span><span>系统自动按流水号与时间去重，重复上传同一份导出表不会产生重复数据；连刷去抖与测试账号过滤可在查询页实时切换。</span></div>
+          <p class="auth-error" id="attendance-import-error" role="alert" hidden></p>
+          <div class="modal-actions"><button class="secondary-button close-attendance-import-modal" type="button">取消</button><button class="primary-button" type="submit">开始解析并导入 <span>→</span></button></div>
+        </form>
+      </section>
+    </div>
+
     <div class="modal-backdrop" id="self-password-modal" aria-hidden="true" inert>
       <section class="modal self-password-modal" role="dialog" aria-modal="true" aria-labelledby="self-password-modal-title">
         <div class="modal-header"><div><p class="kicker">ACCOUNT SECURITY</p><h2 id="self-password-modal-title">修改密码</h2></div><button class="icon-button close-self-password-modal" aria-label="关闭修改密码" type="button">×</button></div>
@@ -568,8 +1006,8 @@
       </section>
     </div>
     <div class="toast" id="toast" role="status"><span class="toast-check">✓</span><span id="toast-message"></span></div>
-    <script src="./tutorial-api.js?v=1.4.14"></script>
-    <script src="./tutorial.js?v=1.4.14"></script>
-    <script src="./app.js?v=1.4.14"></script>
+    <script src="./tutorial-api.js?v=1.5.0"></script>
+    <script src="./tutorial.js?v=1.5.0"></script>
+    <script src="./app.js?v=1.5.0"></script>
   </body>
 </html>

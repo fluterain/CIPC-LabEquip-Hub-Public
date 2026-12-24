@@ -65,12 +65,12 @@ const fetch = tutorial
 const statusClasses = { available: "status-available", maintenance: "status-maintenance", disabled: "status-disabled", retired: "status-retired" };
 const statusLabels = { available: "可用", maintenance: "维修中", disabled: "已停用", retired: "已报废" };
 const reservationStatusLabels = { approved: "未开始", in_use: "使用中", completed: "已完成", cancelled: "已取消" };
-const viewMap = { overview: "overview-view", equipment: "equipment-view", calendar: "calendar-view-page", "my-reservations": "my-reservations-view", "meeting-rooms": "meeting-rooms-view", maintenance: "maintenance-view", records: "records-view", members: "members-view", audit: "audit-view", update: "update-view" };
-const viewLabels = { overview: "总览", equipment: "设备台账", calendar: "预约日历", "my-reservations": "我的预约", "meeting-rooms": "会议室预约", maintenance: "维修与保养", records: "采购记录", members: "成员与权限", audit: "操作审计", update: "系统升级" };
+const viewMap = { cockpit: "cockpit-view", overview: "overview-view", attendance: "attendance-view", equipment: "equipment-view", calendar: "calendar-view-page", "my-reservations": "my-reservations-view", "meeting-rooms": "meeting-rooms-view", maintenance: "maintenance-view", records: "records-view", members: "members-view", audit: "audit-view", update: "update-view" };
+const viewLabels = { cockpit: "运行统计", overview: "总览", attendance: "考勤统计", equipment: "设备台账", calendar: "预约日历", "my-reservations": "我的预约", "meeting-rooms": "会议室预约", maintenance: "维修与保养", records: "采购记录", members: "成员与权限", audit: "操作审计", update: "系统升级" };
 const roleDefinitions = {
-  developer: { label: "开发者权限", avatar: "D", views: ["overview", "calendar", "my-reservations", "meeting-rooms", "equipment", "maintenance", "records", "members", "audit", "update"], guideSections: ["practice", "start", "equipment", "reservation", "records", "access", "upgrade", "faq"] },
-  admin: { label: "系统管理员", avatar: "管", views: ["overview", "calendar", "my-reservations", "meeting-rooms", "equipment", "maintenance", "records", "members", "audit"], guideSections: ["practice", "start", "equipment", "reservation", "records", "access", "faq"] },
-  member: { label: "普通用户", avatar: "用", views: ["overview", "calendar", "my-reservations", "meeting-rooms", "equipment", "maintenance", "records"], guideSections: ["practice", "start", "equipment", "reservation", "records", "faq"] }
+  developer: { label: "开发者权限", avatar: "D", views: ["cockpit", "overview", "attendance", "calendar", "my-reservations", "meeting-rooms", "equipment", "maintenance", "records", "members", "audit", "update"], guideSections: ["practice", "start", "equipment", "reservation", "records", "access", "upgrade", "faq"] },
+  admin: { label: "系统管理员", avatar: "管", views: ["cockpit", "overview", "attendance", "calendar", "my-reservations", "meeting-rooms", "equipment", "maintenance", "records", "members", "audit"], guideSections: ["practice", "start", "equipment", "reservation", "records", "access", "faq"] },
+  member: { label: "普通用户", avatar: "用", views: ["cockpit", "overview", "attendance", "calendar", "my-reservations", "meeting-rooms", "equipment", "maintenance", "records"], guideSections: ["practice", "start", "equipment", "reservation", "records", "faq"] }
 };
 const roleGuideContent = {
   developer: `<p class="guide-eyebrow">DEVELOPER VIEW</p><h3>开发者工作指南</h3><p class="guide-lead">开发者负责版本发布、升级验证、权限边界检查和高风险数据操作。日常使用建议遵循“先检查、再备份、后操作”的顺序。</p><div class="guide-status-list"><div><span class="pill-dot green"></span><strong>日常巡检</strong><p>登录后查看总览、业务提醒、系统升级状态和操作审计，确认 API 与页面数据正常。</p></div><div><span class="pill-dot orange"></span><strong>模拟视图</strong><p>左下角角色切换只改变界面展示，不会改变真实服务端权限；测试完成后切回开发者视图。</p></div><div><span class="pill-dot blue"></span><strong>升级纪律</strong><p>正式发布前必须通过测试；升级前确认备份成功，升级后检查 API、Web、数据库和定时任务。</p></div></div><ol class="guide-steps"><li><span>1</span><div><strong>检查系统状态</strong><p>查看总览数据、操作审计和系统升级页；发现网络错误时先刷新，不要连续重复提交。</p></div></li><li><span>2</span><div><strong>验证业务变更</strong><p>新增或编辑实验室、设备、会议室和成员后，检查下拉选项、列表、审计记录是否同步。</p></div></li><li><span>3</span><div><strong>执行版本升级</strong><p>在系统升级页检查稳定版，阅读版本说明后点击升级；若升级服务不可用，使用页面提供的手动命令。</p></div></li><li><span>4</span><div><strong>保留回滚证据</strong><p>记录升级版本、时间、数据库快照和上一 release 路径；数据恢复与代码回滚分开处理。</p></div></li></ol><div class="guide-note warning"><strong>高风险操作</strong><p>强制删除设备、重置密码、修改成员角色和停用实验室前，先核对对象、关联记录和备份状态。</p></div><div class="guide-actions"><button class="secondary-button guide-view-link" data-target-view="update" type="button">打开系统升级</button><button class="primary-button guide-view-link" data-target-view="audit" type="button">查看操作审计 <span>→</span></button></div>`,
@@ -112,6 +112,24 @@ let expandedCalendarDate = "";
 let updateInfo = null;
 let updateStatus = null;
 let updateStatusTimer = null;
+let cockpitSummary = null;
+let cockpitRange = "30d";
+let cockpitLabId = "";
+let cockpitTheme = readStoredStatsTheme();
+let cockpitResizeObserver = null;
+let cockpitChartFrame = null;
+let attendanceSummary = null;
+let attendanceReport = null;
+let attendanceRoster = [];
+let attendanceImports = [];
+let attendanceEvents = [];
+let attendanceEventsPagination = { page: 1, pageSize: 20, total: 0, totalPages: 1 };
+let activeAttendanceTab = "report";
+let selectedAttendanceAdvisor = "";
+let activeAttendanceCategory = "";
+let editingRoster = null;
+let selectedAttendanceFile = null;
+let selectedRosterFile = null;
 
 const table = document.querySelector("#equipment-table");
 const searchInput = document.querySelector("#equipment-search");
@@ -126,6 +144,9 @@ const resetPasswordModal = document.querySelector("#reset-password-modal");
 const selfPasswordModal = document.querySelector("#self-password-modal");
 const meetingRoomModal = document.querySelector("#meeting-room-modal");
 const laboratoryModal = document.querySelector("#laboratory-modal");
+const attendanceImportModal = document.querySelector("#attendance-import-modal");
+const rosterModal = document.querySelector("#roster-modal");
+const rosterImportModal = document.querySelector("#roster-import-modal");
 const drawer = document.querySelector("#equipment-drawer");
 const guideModal = document.querySelector("#guide-modal");
 const guidePracticeFrame = document.querySelector("#guide-practice-frame");
@@ -229,6 +250,26 @@ function readStoredRole() {
   } catch {
     return "developer";
   }
+}
+
+function readStoredStatsTheme() {
+  try {
+    return localStorage.getItem("lab-resource-stats-theme") === "dark" ? "dark" : "light";
+  } catch {
+    return "light";
+  }
+}
+
+function applyStatsTheme(theme) {
+  cockpitTheme = theme === "dark" ? "dark" : "light";
+  document.body.classList.toggle("cockpit-dark", cockpitTheme === "dark");
+  try { guidePracticeFrame?.contentDocument?.body?.classList?.toggle("cockpit-dark", cockpitTheme === "dark"); } catch {}
+  try { localStorage.setItem("lab-resource-stats-theme", cockpitTheme); } catch {}
+  document.querySelectorAll("[data-cockpit-theme]").forEach((btn) => {
+    const active = btn.dataset.cockpitTheme === cockpitTheme;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  });
 }
 
 async function apiRequest(path, options = {}) {
@@ -464,13 +505,13 @@ function renderMyReservations() {
 }
 
 function auditActionLabel(action) {
-  const labels = { create: "新建", update: "更新", status_update: "更新状态", delete: "删除", force_delete: "强制删除", cancel: "取消预约", password_reset: "重置密码", password_change: "修改密码" };
+  const labels = { create: "新建", update: "更新", status_update: "更新状态", delete: "删除", force_delete: "强制删除", cancel: "取消预约", password_reset: "重置密码", password_change: "修改密码", import: "导入数据", import_delete: "删除批次" };
   const operation = String(action || "").split(".").at(-1);
   return labels[operation] || operation || "操作";
 }
 
 function auditEntityLabel(entityType) {
-  return { equipment: "设备", user: "成员", reservation: "设备预约", room_reservation: "会议室预约", laboratory: "实验室", maintenance_record: "维修保养", procurement_record: "采购记录" }[entityType] || entityType || "业务对象";
+  return { equipment: "设备", user: "成员", reservation: "设备预约", room_reservation: "会议室预约", laboratory: "实验室", maintenance_record: "维修保养", procurement_record: "采购记录", attendance_import: "考勤导入", attendance_roster: "考勤名单" }[entityType] || entityType || "业务对象";
 }
 
 function auditSummaryText(summary) {
@@ -478,11 +519,14 @@ function auditSummaryText(summary) {
   const parts = [];
   const equipmentItem = summary.equipmentId ? equipment.find((item) => item.id === summary.equipmentId) : null;
   const roomItem = summary.meetingRoomId ? meetingRooms.find((item) => item.id === summary.meetingRoomId) : null;
-  const auditStatuses = { ...statusLabels, ...reservationStatusLabels, open: "待处理", in_progress: "处理中", pending: "待验收", accepted: "已验收", rejected: "验收未通过" };
+  const auditStatuses = { ...statusLabels, ...reservationStatusLabels, open: "待处理", in_progress: "处理中", pending: "待验收", accepted: "已验收", rejected: "验收未通过", normal: "运行正常", attention: "需关注", resolved: "已办结" };
   const statusText = (status) => auditStatuses[status] || status;
   const fieldLabels = { username: "用户名", displayName: "姓名", role: "权限", laboratoryId: "实验室", name: "名称", code: "编号", metric: "性能指标", lab: "实验室", owner: "保管人", status: "状态", alias: "别名", sortOrder: "排序", active: "启用状态" };
 
   if (summary.name) parts.push(summary.name);
+  if (summary.title) parts.push(summary.title);
+  if (summary.fileName) parts.push(summary.fileName);
+  if (summary.laboratoryName) parts.push(summary.laboratoryName);
   if (summary.code) parts.push(summary.code);
   if (summary.displayName) parts.push(summary.displayName);
   if (summary.username) parts.push(`@${summary.username}`);
@@ -1031,10 +1075,12 @@ function renderUpdateCenter() {
   const manualCopy = document.querySelector("#update-manual-copy");
   const manualVersion = updateInfo?.updateAvailable ? updateInfo.latestVersion : null;
   const manualTag = updateInfo?.tagName || `v${manualVersion}`;
-  if (manualVersion && /^v?\d+\.\d+\.\d+$/.test(manualTag) && manualTag.replace(/^v/, "") === manualVersion) {
+  const repository = updateInfo?.repository;
+  if (manualVersion && /^[\w.-]+\/[\w.-]+$/.test(repository || "") && /^v?\d+\.\d+\.\d+$/.test(manualTag) && manualTag.replace(/^v/, "") === manualVersion) {
     manualCommand.textContent = `VERSION=${manualTag}
-curl -fL --retry 3 "https://raw.githubusercontent.com/fluterain/CIPC-LabEquip-Hub-Public/$VERSION/scripts/upgrade-lan-from-v1.3.sh" -o /tmp/upgrade-lan-from-v1.3.sh &&
-sudo bash /tmp/upgrade-lan-from-v1.3.sh "$VERSION"`;
+UPDATE_REPOSITORY='${repository}'
+curl -fL --retry 3 "https://raw.githubusercontent.com/$UPDATE_REPOSITORY/$VERSION/scripts/upgrade-lan-from-v1.3.sh" -o /tmp/upgrade-lan-from-v1.3.sh &&
+sudo env UPDATE_REPOSITORY="$UPDATE_REPOSITORY" bash /tmp/upgrade-lan-from-v1.3.sh "$VERSION"`;
     manualCopy.disabled = false;
   } else {
     manualCommand.textContent = updateInfo?.updateAvailable
@@ -1067,6 +1113,600 @@ async function refreshUpdateStatus() {
   else stopUpdateStatusPolling();
 }
 
+function attendanceCategoryLabel(category) {
+  return {
+    attendance_pass: "考勤通过",
+    card_pass: "未绑定刷卡",
+    auth_fail: "认证失败",
+    device_alert: "设备告警",
+    device_ops: "终端操作",
+    exit_button: "按钮出门",
+    door_event: "门锁事件"
+  }[category] || category;
+}
+
+function buildSmoothPath(points) {
+  const n = points.length;
+  if (!n) return "";
+  if (n === 1) return `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
+  if (n === 2) return `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)} L ${points[1].x.toFixed(1)} ${points[1].y.toFixed(1)}`;
+  // Monotone Fritsch-Carlson cubic Hermite spline: never overshoots flat baselines or local peaks.
+  const dx = [];
+  const slope = [];
+  for (let i = 0; i < n - 1; i += 1) {
+    const d = points[i + 1].x - points[i].x || 1;
+    dx.push(d);
+    slope.push((points[i + 1].y - points[i].y) / d);
+  }
+  const tangent = new Array(n).fill(0);
+  tangent[0] = slope[0];
+  tangent[n - 1] = slope[n - 2];
+  for (let i = 1; i < n - 1; i += 1) {
+    if (slope[i - 1] * slope[i] <= 0) {
+      tangent[i] = 0;
+    } else {
+      const w1 = dx[i] + 2 * dx[i - 1];
+      const w2 = 2 * dx[i] + dx[i - 1];
+      tangent[i] = (w1 + w2) / (w1 / slope[i - 1] + w2 / slope[i]);
+    }
+  }
+  for (let i = 0; i < n - 1; i += 1) {
+    if (slope[i] === 0) {
+      tangent[i] = 0;
+      tangent[i + 1] = 0;
+    } else {
+      const a = tangent[i] / slope[i];
+      const b = tangent[i + 1] / slope[i];
+      const norm = Math.hypot(a, b);
+      if (norm > 3) {
+        const scale = 3 / norm;
+        tangent[i] = scale * a * slope[i];
+        tangent[i + 1] = scale * b * slope[i];
+      }
+    }
+  }
+  let path = `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
+  for (let i = 0; i < n - 1; i += 1) {
+    const h = dx[i] / 3;
+    const cp1x = points[i].x + h;
+    const cp1y = points[i].y + tangent[i] * h;
+    const cp2x = points[i + 1].x - h;
+    const cp2y = points[i + 1].y - tangent[i + 1] * h;
+    path += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${points[i + 1].x.toFixed(1)} ${points[i + 1].y.toFixed(1)}`;
+  }
+  return path;
+}
+
+function statsChartPalette() {
+  const dark = cockpitTheme === "dark";
+  return {
+    primary: dark ? "#38bdf8" : "#2563eb",
+    primaryAreaTop: dark ? "rgba(56,189,248,0.42)" : "rgba(37,99,235,0.20)",
+    primaryAreaBottom: dark ? "rgba(37,99,235,0.02)" : "rgba(37,99,235,0.01)",
+    secondary: dark ? "#34d399" : "#0e9f6e",
+    dotStroke: dark ? "#081733" : "#ffffff",
+    grid: dark ? "rgba(116,165,238,0.16)" : "#e5ebf3",
+    axisText: dark ? "#84a3ce" : "#64748b",
+    valueText: dark ? "#e6f2ff" : "#17202c",
+    bars: dark ? ["#38bdf8", "#3b82f6", "#818cf8", "#f59e0b"] : ["#2563eb", "#0e9f6e", "#bf512f", "#6366f1"]
+  };
+}
+
+function measureChartBox(host, fallbackW, fallbackH) {
+  const rect = host?.getBoundingClientRect?.();
+  const width = Math.max(220, Math.round(rect?.width || host?.clientWidth || fallbackW));
+  const height = Math.max(84, Math.round(rect?.height || host?.clientHeight || fallbackH));
+  return { width, height };
+}
+
+function rerenderCockpitCharts() {
+  if (disposed || !cockpitSummary) return;
+  const view = document.querySelector("#cockpit-view");
+  if (!view || !view.classList.contains("active")) return;
+  renderCockpitSparkline(cockpitSummary.attendance?.dailyPersonDays || []);
+  renderCockpitDailyChart(cockpitSummary.attendance?.dailyPersonDays || []);
+  renderCockpitBandChart(cockpitSummary.attendance?.advisorBreakdown || []);
+}
+
+function scheduleCockpitChartResize() {
+  if (disposed || cockpitChartFrame) return;
+  const raf = typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
+    ? window.requestAnimationFrame.bind(window)
+    : (cb) => setTimeout(cb, 16);
+  cockpitChartFrame = raf(() => {
+    cockpitChartFrame = null;
+    rerenderCockpitCharts();
+  });
+}
+
+function renderCockpitSparkline(dailyPersonDays) {
+  const host = document.querySelector("#cockpit-sparkline-chart");
+  if (!host) return;
+  const series = (dailyPersonDays || []).filter((d) => d.date);
+  if (!series.length) {
+    host.innerHTML = `<div class="cockpit-svg-empty">暂无考勤记录，管理员可点击“导入门禁表”上传海康导出表</div>`;
+    return;
+  }
+  const palette = statsChartPalette();
+  const { width, height } = measureChartBox(host, 360, 92);
+  const padL = 10, padR = 10, padT = 12, padB = 22;
+  const maxVal = Math.max(1, ...series.map((d) => d.count));
+  const plotW = Math.max(40, width - padL - padR);
+  const plotH = Math.max(30, height - padT - padB);
+  const pts = series.map((d, i) => ({
+    x: padL + (series.length === 1 ? plotW / 2 : (i / (series.length - 1)) * plotW),
+    y: padT + plotH - (d.count / maxVal) * plotH,
+    d
+  }));
+  const linePath = buildSmoothPath(pts);
+  const areaPath = `${linePath} L ${pts.at(-1).x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${pts[0].x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z`;
+  const tickIndices = series.length <= 4 ? series.map((_, i) => i) : [0, Math.floor((series.length - 1) / 2), series.length - 1];
+  const ticks = tickIndices.map((idx) => `<text x="${pts[idx].x.toFixed(1)}" y="${height - 5}" text-anchor="${idx === 0 ? "start" : idx === series.length - 1 ? "end" : "middle"}" fill="${palette.axisText}" font-size="11">${escapeHtml(series[idx].date.slice(5))}</text>`).join("");
+  const dotRadius = series.length > 24 && plotW < 340 ? 2.4 : 3.2;
+  const dots = pts.map((p) => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${dotRadius}" fill="${palette.primary}" stroke="${palette.dotStroke}" stroke-width="1.5"><title>${escapeHtml(p.d.date)}：到岗 ${p.d.count} 人</title></circle>`).join("");
+  host.innerHTML = `<svg class="cockpit-svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-label="每日到岗人数趋势">
+    <defs><linearGradient id="cockpitSparkGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${palette.primary}" stop-opacity="0.32"/><stop offset="100%" stop-color="${palette.primary}" stop-opacity="0.02"/></linearGradient></defs>
+    <path d="${areaPath}" fill="url(#cockpitSparkGrad)"/>
+    <path d="${linePath}" fill="none" stroke="${palette.primary}" stroke-width="2.2" stroke-linecap="round"/>
+    ${dots}
+    ${ticks}
+  </svg>`;
+}
+
+function renderCockpitDailyChart(dailyPersonDays) {
+  const host = document.querySelector("#cockpit-daily-chart");
+  if (!host) return;
+  const series = (dailyPersonDays || []).filter((d) => d.date);
+  if (!series.length) {
+    host.innerHTML = `<div class="cockpit-svg-empty">暂无每日到岗记录</div>`;
+    return;
+  }
+  const palette = statsChartPalette();
+  const { width, height } = measureChartBox(host, 460, 224);
+  const padL = 34, padR = 16, padT = 18, padB = 30;
+  const plotW = Math.max(80, width - padL - padR);
+  const plotH = Math.max(80, height - padT - padB);
+  const rawMax = Math.max(4, ...series.map((d) => d.count));
+  const gridSteps = 4;
+  const maxVal = Math.ceil(rawMax / gridSteps) * gridSteps;
+  const gridLines = Array.from({ length: gridSteps + 1 }, (_, i) => {
+    const val = Math.round((maxVal / gridSteps) * i);
+    const y = padT + plotH - (i / gridSteps) * plotH;
+    return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${width - padR}" y2="${y.toFixed(1)}" stroke="${palette.grid}" stroke-dasharray="3 4"/><text x="${padL - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="${palette.axisText}" font-size="11">${val}</text>`;
+  }).join("");
+  const pts = series.map((d, i) => ({
+    x: padL + (series.length === 1 ? plotW / 2 : (i / (series.length - 1)) * plotW),
+    y: padT + plotH - (d.count / maxVal) * plotH,
+    d
+  }));
+  const line = buildSmoothPath(pts);
+  const area = `${line} L ${pts.at(-1).x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${pts[0].x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z`;
+  const maxLabels = Math.max(3, Math.floor(plotW / 56));
+  const labelStride = Math.max(1, Math.ceil(series.length / maxLabels));
+  const xLabels = pts.filter((_, i) => i % labelStride === 0 || i === pts.length - 1)
+    .map((p) => `<text x="${p.x.toFixed(1)}" y="${height - 8}" text-anchor="middle" fill="${palette.axisText}" font-size="11">${escapeHtml(p.d.date.slice(5))}</text>`).join("");
+  const markers = pts.map((p) => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.4" fill="${palette.primary}" stroke="${palette.dotStroke}" stroke-width="1.6"><title>${escapeHtml(p.d.date)} · 当日到岗 ${p.d.count} 人</title></circle>`).join("");
+  host.innerHTML = `<svg class="cockpit-svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-label="每日到岗人数趋势">
+    <defs><linearGradient id="cockpitTrendArea" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${palette.primary}" stop-opacity="0.28"/><stop offset="100%" stop-color="${palette.primary}" stop-opacity="0.01"/></linearGradient></defs>
+    ${gridLines}
+    <path d="${area}" fill="url(#cockpitTrendArea)"/>
+    <path d="${line}" fill="none" stroke="${palette.primary}" stroke-width="2.4"/>
+    ${markers}
+    ${xLabels}
+  </svg>`;
+}
+
+function renderCockpitBandChart(advisorBreakdown) {
+  const host = document.querySelector("#cockpit-band-chart");
+  if (!host) return;
+  const allGroups = advisorBreakdown || [];
+  const groups = allGroups.slice(0, 8);
+  const subtitleEl = document.querySelector("#cockpit-band-subtitle");
+  if (subtitleEl) {
+    subtitleEl.textContent = allGroups.length > groups.length
+      ? `按导师汇总累计到岗人天与名单到岗覆盖率（按到岗人天展示前 ${groups.length} / 共 ${allGroups.length} 位导师）`
+      : "按导师汇总累计到岗人天与名单到岗覆盖率";
+  }
+  if (!groups.length) {
+    host.innerHTML = `<div class="cockpit-svg-empty">暂无导师分组到岗数据，可在“考勤统计”维护学生与导师名单</div>`;
+    return;
+  }
+  const palette = statsChartPalette();
+  const { width, height } = measureChartBox(host, 440, 224);
+  const padL = 34, padR = 38, padT = 22, padB = 34;
+  const plotW = Math.max(80, width - padL - padR);
+  const plotH = Math.max(80, height - padT - padB);
+  const rawMaxDays = Math.max(4, ...groups.map((g) => g.personDays));
+  const maxDays = Math.ceil(rawMaxDays / 4) * 4;
+  const slotW = plotW / groups.length;
+  const barW = Math.min(46, Math.max(16, slotW * 0.44));
+  const grid = Array.from({ length: 5 }, (_, i) => {
+    const y = padT + plotH - (i / 4) * plotH;
+    const val = Math.round((maxDays / 4) * i);
+    return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${width - padR}" y2="${y.toFixed(1)}" stroke="${palette.grid}" stroke-dasharray="3 4"/><text x="${padL - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="${palette.axisText}" font-size="11">${val}</text><text x="${width - padR + 6}" y="${(y + 3).toFixed(1)}" text-anchor="start" fill="${palette.secondary}" font-size="11">${i * 25}%</text>`;
+  }).join("");
+  const linePts = [];
+  const compactLabels = slotW < 64;
+  const bars = groups.map((grp, i) => {
+    const cx = padL + slotW * i + slotW / 2;
+    const h = (grp.personDays / maxDays) * plotH;
+    const y = padT + plotH - h;
+    const rateY = padT + plotH - (Math.min(100, grp.presentRate) / 100) * plotH;
+    linePts.push({ x: cx, y: rateY, grp });
+    const maxChars = compactLabels ? 4 : 7;
+    const label = grp.advisorName.length > maxChars ? `${grp.advisorName.slice(0, maxChars - 1)}…` : grp.advisorName;
+    return `<g>
+      <rect x="${(cx - barW / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(3, h).toFixed(1)}" rx="6" fill="${palette.bars[i % palette.bars.length]}" fill-opacity="0.88"><title>${escapeHtml(grp.advisorName)}：累计 ${grp.personDays} 人天（有到岗 ${grp.presentCount}/${grp.rosterCount} 人，到岗率 ${grp.presentRate}%）</title></rect>
+      <text x="${cx.toFixed(1)}" y="${Math.max(12, y - 6).toFixed(1)}" text-anchor="middle" fill="${palette.valueText}" font-size="${compactLabels ? "10" : "11"}" font-weight="700">${compactLabels ? grp.personDays : `${grp.personDays}人天`}</text>
+      <text x="${cx.toFixed(1)}" y="${height - 10}" text-anchor="middle" fill="${palette.axisText}" font-size="11">${escapeHtml(label)}</text>
+    </g>`;
+  }).join("");
+  const ratePath = buildSmoothPath(linePts);
+  const rateDots = linePts.map((p) => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4" fill="${palette.secondary}" stroke="${palette.dotStroke}" stroke-width="1.8"><title>${escapeHtml(p.grp.advisorName)} 名单到岗覆盖率 ${p.grp.presentRate}%</title></circle>`).join("");
+  host.innerHTML = `<svg class="cockpit-svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-label="各导师课题组到岗对比">
+    ${grid}
+    ${bars}
+    ${linePts.length > 1 ? `<path d="${ratePath}" fill="none" stroke="${palette.secondary}" stroke-width="2.2" stroke-dasharray="4 3"/>` : ""}
+    ${rateDots}
+  </svg>`;
+}
+
+function renderCockpit() {
+  if (disposed || !document.querySelector("#cockpit-view")) return;
+  applyStatsTheme(cockpitTheme);
+  const data = cockpitSummary;
+  if (!data) return;
+  const att = data.attendance.totals;
+  const roster = data.attendance.rosterSummary || { rosterCount: 0, presentCount: 0, zeroCount: 0, personDays: 0, presentRate: 0 };
+  const eq = data.equipment;
+  const rangeLabel = data.meta.dateFrom && data.meta.dateTo ? `${data.meta.dateFrom} 至 ${data.meta.dateTo}（共 ${data.meta.totalCalendarDays || 0} 天）` : "尚未导入门禁数据";
+  document.querySelector("#cockpit-meta-subtitle").textContent = `${data.attendance.reportTitle || "管理总表"} · 当前空间：${data.meta.laboratoryName} · 统计区间：${rangeLabel}`;
+  document.querySelector("#cockpit-kpi-punches").textContent = `${roster.personDays.toLocaleString("zh-CN")}`;
+  document.querySelector("#cockpit-kpi-punches-note").textContent = `有到岗 ${roster.presentCount} / ${roster.rosterCount} 人 · 零打卡 ${roster.zeroCount} 人`;
+  document.querySelector("#cockpit-kpi-people").textContent = `${roster.rosterCount} 人`;
+  document.querySelector("#cockpit-kpi-people-meta").textContent = data.attendance.reportTitle || "管理总表";
+  document.querySelector("#cockpit-kpi-passrate").textContent = `${roster.presentCount} 人 / ${roster.zeroCount} 人`;
+  document.querySelector("#cockpit-kpi-passrate-meta").textContent = `名单到岗覆盖率 ${roster.presentRate}%`;
+  document.querySelector("#cockpit-kpi-latenight").textContent = `${att.passRate}%`;
+  document.querySelector("#cockpit-kpi-latenight-meta").textContent = `人脸与刷卡通过 · 失败 ${att.authFailEvents} 次`;
+  document.querySelector("#cockpit-kpi-alerts").textContent = `${att.deviceAlertEvents} 次`;
+  document.querySelector("#cockpit-kpi-alerts-meta").textContent = data.attendance.deviceHealth.alertBreakdown[0] ? `首要：${data.attendance.deviceHealth.alertBreakdown[0].label}` : "终端运行平稳";
+  document.querySelector("#cockpit-kpi-equipment").textContent = `${eq.available} / ${eq.total} 台`;
+  document.querySelector("#cockpit-kpi-equipment-meta").textContent = `完好率 ${eq.availabilityRate}% · 维修 ${eq.maintenance} 台`;
+  document.querySelector("#cockpit-kpi-hours").textContent = `${Number((eq.reservationHours + eq.roomReservationHours).toFixed(1))}h`;
+  document.querySelector("#cockpit-kpi-hours-meta").textContent = `设备 ${eq.reservationCount} 次 · 会议室 ${eq.roomReservationCount} 次`;
+  document.querySelector("#cockpit-kpi-maint").textContent = `${eq.activeMaintenanceCount} 项`;
+  document.querySelector("#cockpit-kpi-maint-meta").textContent = `累计维保费用 ¥${(eq.maintenanceCost || 0).toLocaleString("zh-CN")}`;
+  document.querySelector("#cockpit-kpi-procurement").textContent = `¥${(eq.procurementAcceptedTotal || 0).toLocaleString("zh-CN")}`;
+  document.querySelector("#cockpit-kpi-procurement-meta").textContent = `已验收 ${eq.procurementAcceptedCount || 0} 笔 · 待验收 ${eq.procurementPendingCount || 0} 笔`;
+
+  document.querySelectorAll("[data-cockpit-range]").forEach((btn) => {
+    const active = btn.dataset.cockpitRange === cockpitRange;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  });
+
+  renderCockpitSparkline(data.attendance.dailyPersonDays || []);
+  renderCockpitDailyChart(data.attendance.dailyPersonDays || []);
+  renderCockpitBandChart(data.attendance.advisorBreakdown || []);
+
+  const labBody = document.querySelector("#cockpit-lab-matrix");
+  labBody.innerHTML = data.labMatrix.length
+    ? data.labMatrix.map((lab, index) => {
+      const selected = cockpitLabId === lab.id;
+      return `<tr class="is-clickable${selected ? " is-selected" : ""}" data-cockpit-lab-id="${escapeHtml(lab.id)}">
+        <td><span class="cockpit-seq">${index + 1}</span></td>
+        <td><strong>${escapeHtml(lab.name)}</strong><div class="cockpit-muted-cell">${escapeHtml(lab.alias)} · ${escapeHtml(lab.code)}</div></td>
+        <td>${lab.equipmentAvailable}/${lab.equipmentTotal}</td>
+        <td>${lab.reservationCount}</td>
+        <td><span class="cockpit-pill ${lab.healthStatus === "normal" ? "ok" : "warn"}">${lab.equipmentMaintenance > 0 ? `在修 ${lab.equipmentMaintenance}` : "正常"}</span></td>
+      </tr>`;
+    }).join("")
+    : `<tr><td colspan="5" class="cockpit-muted-cell">暂无启用实验室</td></tr>`;
+
+  const topStudents = data.attendance.topStudents || [];
+  const maxDays = Math.max(1, ...topStudents.map((s) => s.daysCount));
+  document.querySelector("#cockpit-top-members").innerHTML = topStudents.length
+    ? topStudents.map((student, index) => {
+      const rankClass = index < 3 && student.daysCount > 0 ? ` rank-${index + 1}` : "";
+      const pct = student.daysCount > 0 ? Math.max(8, Math.round((student.daysCount / maxDays) * 100)) : 0;
+      return `<tr>
+        <td><span class="cockpit-seq${rankClass}">${index + 1}</span></td>
+        <td><strong>${escapeHtml(student.studentName)}</strong><div class="cockpit-muted-cell">${escapeHtml(student.studentNo)}</div></td>
+        <td>${escapeHtml(student.advisorName)}</td>
+        <td>${escapeHtml(student.degreeLevel)}</td>
+        <td class="${student.daysCount > 0 ? "cockpit-pos-num" : "cockpit-zero-num"}">${student.daysCount} 天</td>
+        <td><div class="cockpit-bar-track"><div class="cockpit-bar-fill" style="width:${pct}%"></div></div></td>
+      </tr>`;
+    }).join("")
+    : `<tr><td colspan="6" class="cockpit-muted-cell">暂无学生到岗记录</td></tr>`;
+
+  document.querySelector("#cockpit-indicators-body").innerHTML = (data.monitorIndicators || []).map((row, index) => `<tr>
+    <td><span class="cockpit-seq">${index + 1}</span></td>
+    <td><strong>${escapeHtml(row.name)}</strong></td>
+    <td><span class="cockpit-pill module">${escapeHtml(row.module)}</span></td>
+    <td class="cockpit-indicator-val">${escapeHtml(row.value)} <span class="cockpit-muted-cell">${escapeHtml(row.unit)}</span></td>
+    <td><span class="cockpit-pill ${row.status === "normal" ? "ok" : "warn"}">${row.status === "normal" ? "正常" : "关注"}</span></td>
+    <td class="cockpit-muted-cell">${escapeHtml(row.note)}</td>
+  </tr>`).join("");
+}
+
+function attendanceReportParams() {
+  const params = new URLSearchParams();
+  const month = document.querySelector("#att-report-month")?.value || "";
+  const dateFrom = document.querySelector("#att-report-date-from")?.value || "";
+  const dateTo = document.querySelector("#att-report-date-to")?.value || "";
+  const advisor = activeAttendanceTab === "advisor"
+    ? (selectedAttendanceAdvisor || document.querySelector("#att-report-advisor")?.value || "")
+    : "";
+  const query = document.querySelector("#att-report-search")?.value.trim() || "";
+  if (month) {
+    params.set("month", month);
+  } else {
+    if (dateFrom) params.set("dateFrom", dateFrom);
+    if (dateTo) params.set("dateTo", dateTo);
+  }
+  if (advisor) params.set("advisor", advisor);
+  if (query) params.set("q", query);
+  return params;
+}
+
+function attendanceFilterParams() {
+  const params = new URLSearchParams();
+  const query = document.querySelector("#attendance-search")?.value.trim() || "";
+  const sourceLabel = document.querySelector("#attendance-source-filter")?.value || "";
+  const dateFrom = document.querySelector("#attendance-date-from")?.value || "";
+  const dateTo = document.querySelector("#attendance-date-to")?.value || "";
+  const excludeTest = document.querySelector("#attendance-exclude-test-toggle")?.checked !== false;
+  if (query) params.set("q", query);
+  if (sourceLabel) params.set("sourceLabel", sourceLabel);
+  if (dateFrom) params.set("dateFrom", dateFrom);
+  if (dateTo) params.set("dateTo", dateTo);
+  params.set("excludeTest", String(excludeTest));
+  return params;
+}
+
+function renderAttendanceRoster() {
+  const body = document.querySelector("#attendance-roster-body");
+  if (!body) return;
+  const search = document.querySelector("#roster-search")?.value.trim().toLowerCase() || "";
+  const filtered = attendanceRoster.filter((item) => !search || [item.studentName, item.studentNo, item.employeeNo, item.advisorName, item.degreeLevel, item.notes].some((v) => String(v || "").toLowerCase().includes(search)));
+  body.innerHTML = filtered.length
+    ? filtered.map((item) => `<tr>
+      <td><strong>${escapeHtml(item.studentName)}</strong></td>
+      <td>${escapeHtml(item.studentNo || "—")}</td>
+      <td>${escapeHtml(item.employeeNo || "—")}</td>
+      <td>${escapeHtml(item.advisorName || "未分配")}</td>
+      <td>${item.advisorUsername ? `@${escapeHtml(item.advisorUsername)}` : `<span class="cockpit-muted-cell">按姓名自动匹配</span>`}</td>
+      <td>${escapeHtml(item.degreeLevel || "—")}</td>
+      <td><small>${escapeHtml(item.notes || "—")}</small></td>
+      <td><div class="member-actions">
+        <button class="member-action-button edit-roster-action" data-roster-id="${escapeHtml(item.id)}" type="button" title="编辑学生" aria-label="编辑 ${escapeHtml(item.studentName)}">✎</button>
+        <button class="member-action-button delete-roster-action" data-roster-id="${escapeHtml(item.id)}" type="button" title="删除学生" aria-label="删除 ${escapeHtml(item.studentName)}">×</button>
+      </div></td>
+    </tr>`).join("")
+    : `<tr><td colspan="8"><div class="empty-state compact"><strong>暂无考勤学生名单</strong><span>点击右上角“批量导入名单”或“新增学生”录入学生与导师归属。</span></div></td></tr>`;
+}
+
+function renderAttendance() {
+  if (disposed || !document.querySelector("#attendance-view")) return;
+  const report = attendanceReport;
+  const isAdvisorMode = activeAttendanceTab === "advisor";
+  const pickerCard = document.querySelector("#att-advisor-picker-card");
+  if (pickerCard) pickerCard.hidden = !isAdvisorMode;
+
+  if (report) {
+    const advisorSummaries = report.allAdvisorSummaries || (report.advisors || []).map((name) => ({ advisorName: name, rosterCount: 0, presentCount: 0, zeroCount: 0, personDays: 0 }));
+    if (isAdvisorMode && !selectedAttendanceAdvisor) {
+      selectedAttendanceAdvisor = report.defaultAdvisor || advisorSummaries[0]?.advisorName || "";
+    }
+    const activeAdv = isAdvisorMode ? (selectedAttendanceAdvisor || report.advisorLabel || "") : "";
+
+    document.querySelector("#att-report-title").textContent = report.reportTitle || "管理总表";
+    document.querySelector("#att-report-period").textContent = report.range.dateFrom && report.range.dateTo
+      ? `${report.range.dateFrom} 至 ${report.range.dateTo}　共 ${report.range.totalCalendarDays} 天`
+      : "—";
+    document.querySelector("#attendance-scope-hint").textContent = report.scope === "advisor"
+      ? `当前视图：${report.reportTitle}（共 ${report.summary.rosterCount} 名学生）`
+      : `当前视图：管理总表（全实验室 ${report.summary.rosterCount} 名学生）`;
+
+    const exportBtn = document.querySelector("#att-report-export-csv");
+    if (exportBtn) exportBtn.textContent = report.scope === "advisor" ? "导出本分表 CSV" : "导出汇总 CSV";
+
+    document.querySelector("#att-stat-roster").textContent = String(report.summary.rosterCount);
+    document.querySelector("#att-stat-present").textContent = String(report.summary.presentCount);
+    document.querySelector("#att-stat-zero").textContent = String(report.summary.zeroCount);
+    document.querySelector("#att-stat-persondays").textContent = String(report.summary.personDays);
+
+    const pickerHint = document.querySelector("#att-advisor-picker-hint");
+    if (pickerHint) {
+      pickerHint.textContent = advisorSummaries.length
+        ? `共 ${advisorSummaries.length} 位导师 · 点击任意导师切换查看其名下学生专属考勤分表（含联合指导学生）。`
+        : "当前尚未导入学生与导师名单，可先在「学生与导师名单」导入总名单。";
+    }
+    const chipsHost = document.querySelector("#att-advisor-chips");
+    if (chipsHost) {
+      chipsHost.innerHTML = advisorSummaries.length
+        ? advisorSummaries.map((adv) => {
+          const isSelected = adv.advisorName === activeAdv;
+          const isSelf = Boolean(currentUser?.displayName && adv.advisorName === currentUser.displayName);
+          return `<button class="att-advisor-chip${isSelected ? " active" : ""}${adv.presentCount > 0 ? " has-present" : ""}" data-pick-advisor="${escapeHtml(adv.advisorName)}" aria-pressed="${String(isSelected)}" type="button">
+            <span class="att-advisor-chip-top"><strong>${escapeHtml(adv.advisorName)}</strong>${isSelf ? `<span class="att-advisor-self-tag">本人</span>` : ""}</span>
+            <small>到岗 ${adv.presentCount}/${adv.rosterCount} 人 · ${adv.personDays} 人天</small>
+          </button>`;
+        }).join("")
+        : `<div class="empty-state compact"><strong>暂无导师分组</strong><span>导入含“导师姓名”列的学生名单后会自动生成所有导师分表。</span></div>`;
+    }
+
+    const monthSelect = document.querySelector("#att-report-month");
+    if (monthSelect) {
+      const prevMonth = monthSelect.value;
+      const available = report.range.availableMonths || [];
+      monthSelect.innerHTML = `<option value="">自定义日期范围</option>${available.map((m) => {
+        const [y, mo] = m.split("-");
+        return `<option value="${escapeHtml(m)}">${escapeHtml(y)} 年 ${Number(mo)} 月</option>`;
+      }).join("")}`;
+      monthSelect.value = available.includes(prevMonth) ? prevMonth : "";
+    }
+    const fromInput = document.querySelector("#att-report-date-from");
+    const toInput = document.querySelector("#att-report-date-to");
+    if (fromInput && !fromInput.value && report.range.dateFrom) fromInput.value = report.range.dateFrom;
+    if (toInput && !toInput.value && report.range.dateTo) toInput.value = report.range.dateTo;
+
+    const advisorWrap = document.querySelector("#att-report-advisor-wrap");
+    const advisorSelect = document.querySelector("#att-report-advisor");
+    if (advisorWrap && advisorSelect) {
+      advisorWrap.hidden = true;
+      advisorSelect.innerHTML = `<option value="">全部（管理总表）</option>${(report.advisors || []).map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)} · 导师分表</option>`).join("")}`;
+      advisorSelect.value = activeAdv && (report.advisors || []).includes(activeAdv) ? activeAdv : "";
+    }
+
+    const unmatchedBanner = document.querySelector("#att-unmatched-banner");
+    if (unmatchedBanner) {
+      if (report.scope === "all" && report.unmatchedPeople && report.unmatchedPeople.length > 0) {
+        const listText = report.unmatchedPeople.map((u) => `${u.personName}${u.employeeNo ? `（工号 ${u.employeeNo}）` : ""}`).join("、");
+        unmatchedBanner.textContent = `未匹配的门禁记录未计入名单统计，请核对姓名和工号：${listText}`;
+        unmatchedBanner.hidden = false;
+      } else {
+        unmatchedBanner.hidden = true;
+      }
+    }
+    const noRosterBanner = document.querySelector("#att-no-roster-banner");
+    if (noRosterBanner) noRosterBanner.hidden = report.hasRoster;
+
+    document.querySelector("#att-report-students-body").innerHTML = report.students.length
+      ? report.students.map((s) => `<tr>
+        <td><strong>${escapeHtml(s.studentName)}</strong></td>
+        <td>${escapeHtml(s.studentNo)}</td>
+        <td>${escapeHtml(s.advisorName)}</td>
+        <td>${escapeHtml(s.degreeLevel)}</td>
+        <td class="${s.daysCount > 0 ? "att-days-yes" : "att-days-zero"}">${s.daysCount} 天</td>
+        <td>${s.passCount}</td>
+        <td class="att-dates-cell">${escapeHtml(s.datesDisplay)}</td>
+      </tr>`).join("")
+      : `<tr><td colspan="7"><div class="empty-state compact"><strong>当前条件下暂无学生记录</strong><span>请调整日期或筛选条件，或先导入学生名单与门禁考勤表。</span></div></td></tr>`;
+
+    const monthsHost = document.querySelector("#att-report-months-host");
+    if (monthsHost) {
+      monthsHost.innerHTML = report.months.length && report.students.length
+        ? report.months.map((m) => `
+          <h3 class="att-month-heading">${escapeHtml(m.label)}</h3>
+          <div class="att-matrix-scroll">
+            <table class="att-matrix-table">
+              <thead>
+                <tr><th>姓名</th>${m.days.map((d) => `<th title="${escapeHtml(d.date)}">${escapeHtml(d.dayLabel)}</th>`).join("")}<th>合计</th></tr>
+              </thead>
+              <tbody>
+                ${m.rows.map((r) => `<tr><td>${escapeHtml(r.studentName)}</td>${r.cells.map((ok) => `<td class="${ok ? "cell-yes" : "cell-no"}">${ok ? "√" : "—"}</td>`).join("")}<td class="cell-total">${r.total}</td></tr>`).join("")}
+              </tbody>
+              <tfoot>
+                <tr><td>合计</td>${m.dailyTotals.map((t) => `<td>${t}</td>`).join("")}<td>${m.grandTotal}</td></tr>
+              </tfoot>
+            </table>
+          </div>
+        `).join("")
+        : `<div class="empty-state compact"><strong>暂无每日到岗矩阵数据</strong><span>请先选择有效日期范围并确认已导入门禁记录。</span></div>`;
+    }
+  }
+
+  renderAttendanceRoster();
+
+  const summary = attendanceSummary;
+  if (summary) {
+    const sourceSelect = document.querySelector("#attendance-source-filter");
+    if (sourceSelect) {
+      const currentSource = sourceSelect.value;
+      sourceSelect.innerHTML = `<option value="">全部门禁点位</option>${(summary.sources || []).map((s) => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join("")}`;
+      sourceSelect.value = (summary.sources || []).includes(currentSource) ? currentSource : "";
+    }
+    const breakdown = summary.deviceHealth?.alertBreakdown || [];
+    const healthList = document.querySelector("#attendance-health-list");
+    if (healthList) {
+      healthList.innerHTML = breakdown.length
+        ? breakdown.map((item) => `<div class="attendance-health-item"><span>${escapeHtml(item.label)}</span><strong>${item.count} 次</strong></div>`).join("")
+        : `<div class="empty-state compact"><strong>终端运行平稳</strong><span>当前范围内没有设备告警或认证失败。</span></div>`;
+    }
+  }
+
+  const canManageImports = true;
+  const importsList = document.querySelector("#attendance-imports-list");
+  if (importsList) {
+    importsList.innerHTML = attendanceImports.length
+      ? attendanceImports.map((imp) => `<div class="attendance-import-row">
+        <div><strong>${escapeHtml(imp.fileName)}</strong><small>${escapeHtml(imp.sourceLabel)} · 新增 ${imp.insertedRows} / 去重 ${imp.duplicateRows} · ${escapeHtml(imp.dateFrom || "—")} ~ ${escapeHtml(imp.dateTo || "—")} · ${escapeHtml(imp.uploadedByName || "系统")}</small></div>
+        ${canManageImports ? `<button class="text-button delete-import-action" data-import-id="${escapeHtml(imp.id)}" type="button">删除批次</button>` : ""}
+      </div>`).join("")
+      : `<div class="empty-state compact"><strong>暂无导入记录</strong><span>管理员上传 Excel/CSV 后会显示批次明细。</span></div>`;
+  }
+
+  const eventsBody = document.querySelector("#attendance-events-body");
+  if (eventsBody) {
+    eventsBody.innerHTML = attendanceEvents.length
+      ? attendanceEvents.map((ev) => {
+        const tone = ev.category === "attendance_pass" ? "pass" : ev.category === "device_alert" || ev.category === "auth_fail" ? "warn" : "neutral";
+        return `<tr>
+          <td>${escapeHtml(ev.eventTime)}</td>
+          <td><strong>${escapeHtml(ev.personName || "—")}</strong>${ev.employeeNo ? ` <small>#${escapeHtml(ev.employeeNo)}</small>` : ""}</td>
+          <td><small>${escapeHtml(ev.cardNo || "—")}</small></td>
+          <td>${escapeHtml(ev.majorType)}</td>
+          <td><span class="att-tag ${tone}">${escapeHtml(ev.minorType)}</span></td>
+          <td>${escapeHtml(ev.attendanceState)}</td>
+          <td>${escapeHtml(ev.sourceLabel)}</td>
+        </tr>`;
+      }).join("")
+      : `<tr><td colspan="7"><div class="empty-state compact"><strong>暂无匹配的门禁事件</strong><span>请调整事件分类或搜索条件。</span></div></td></tr>`;
+  }
+
+  const pageInfo = document.querySelector("#attendance-events-page-info");
+  if (pageInfo) pageInfo.textContent = `第 ${attendanceEventsPagination.page} / ${attendanceEventsPagination.totalPages} 页（共 ${attendanceEventsPagination.total} 条）`;
+  const prevBtn = document.querySelector("#attendance-events-prev");
+  const nextBtn = document.querySelector("#attendance-events-next");
+  if (prevBtn) prevBtn.disabled = attendanceEventsPagination.page <= 1;
+  if (nextBtn) nextBtn.disabled = attendanceEventsPagination.page >= attendanceEventsPagination.totalPages;
+}
+
+async function refreshCockpit() {
+  const params = new URLSearchParams({ range: cockpitRange });
+  if (cockpitLabId) params.set("laboratoryId", cockpitLabId);
+  cockpitSummary = await apiRequest(`/dashboard/summary?${params.toString()}`);
+  renderCockpit();
+}
+
+async function refreshAttendanceReport() {
+  const params = attendanceReportParams();
+  attendanceReport = await apiRequest(`/attendance/report?${params.toString()}`);
+  renderAttendance();
+}
+
+async function refreshAttendanceRoster() {
+  attendanceRoster = await apiRequest("/attendance/roster");
+  renderAttendanceRoster();
+}
+
+async function refreshAttendance({ resetEventsPage = false } = {}) {
+  if (resetEventsPage) attendanceEventsPagination.page = 1;
+  const params = attendanceFilterParams();
+  const eventParams = new URLSearchParams(params);
+  eventParams.set("page", String(attendanceEventsPagination.page));
+  eventParams.set("pageSize", String(attendanceEventsPagination.pageSize));
+  if (activeAttendanceCategory) eventParams.set("category", activeAttendanceCategory);
+  const requests = [
+    apiRequest(`/attendance/report?${attendanceReportParams().toString()}`),
+    apiRequest(`/attendance/summary?${params.toString()}`),
+    apiRequest(`/attendance/events?${eventParams.toString()}`),
+    apiRequest("/attendance/imports"),
+    apiRequest("/attendance/roster")
+  ];
+  const [report, summary, eventsResult, imports, roster] = await Promise.all(requests);
+  attendanceReport = report;
+  attendanceSummary = summary;
+  attendanceEvents = eventsResult.items || [];
+  attendanceEventsPagination = eventsResult.pagination || attendanceEventsPagination;
+  attendanceImports = imports || [];
+  if (roster) attendanceRoster = roster;
+  renderAttendance();
+}
+
 function renderAll() {
   if (disposed) return;
   refreshReservationOptions();
@@ -1083,6 +1723,8 @@ function renderAll() {
   renderMyReservations();
   renderAuditLogs();
   renderUpdateCenter();
+  renderCockpit();
+  renderAttendance();
 }
 
 function showToast(message, tone = "success") {
@@ -1157,8 +1799,64 @@ document.addEventListener("keydown", trapDialogFocus);
 function switchView(view) {
   document.querySelectorAll(".workspace-view").forEach((item) => item.classList.remove("active"));
   document.querySelector(`#${viewMap[view] || viewMap.overview}`).classList.add("active");
+  document.body.classList.toggle("cockpit-active", view === "cockpit");
+  if (view !== "cockpit") {
+    document.body.classList.remove("cockpit-fullscreen");
+    const fsBtn = document.querySelector("#cockpit-fullscreen-toggle");
+    if (fsBtn) { fsBtn.textContent = "⛶ 全屏展示"; fsBtn.setAttribute("aria-pressed", "false"); }
+  }
   window.scrollTo({ top: 0, behavior: "smooth" });
   if (view === "calendar" && calendarMode === "resource") scrollCalendarToToday();
+  if (view === "cockpit") {
+    scheduleCockpitChartResize();
+    if (currentUser && (typeof tutorial === "undefined" || !tutorial)) refreshCockpit().catch(() => {});
+  }
+}
+
+function setRosterModal(open, record = null) {
+  if (!rosterModal) return;
+  editingRoster = open ? record : null;
+  const form = document.querySelector("#roster-form");
+  setAuthError(document.querySelector("#roster-error"));
+  if (open) {
+    const advisorUserSelect = document.querySelector("#roster-advisor-user");
+    if (advisorUserSelect) {
+      advisorUserSelect.innerHTML = `<option value="">按导师姓名自动匹配</option>${users.map((u) => `<option value="${escapeHtml(u.id)}">${escapeHtml(u.displayName)} (@${escapeHtml(u.username)})</option>`).join("")}`;
+    }
+    document.querySelector("#roster-modal-title").textContent = record ? "编辑考勤学生" : "新增考勤学生";
+    document.querySelector("#roster-student-name").value = record?.studentName || "";
+    document.querySelector("#roster-student-no").value = record?.studentNo || "";
+    document.querySelector("#roster-employee-no").value = record?.employeeNo || "";
+    document.querySelector("#roster-advisor-name").value = record?.advisorName || "";
+    if (advisorUserSelect) advisorUserSelect.value = record?.advisorUserId || "";
+    document.querySelector("#roster-degree-level").value = record?.degreeLevel || "硕士";
+    document.querySelector("#roster-notes").value = record?.notes || "";
+  } else {
+    form.reset();
+  }
+  setManagedDialog(rosterModal, open, "#roster-student-name");
+}
+
+function setRosterImportModal(open) {
+  if (!rosterImportModal) return;
+  setAuthError(document.querySelector("#roster-import-error"));
+  if (!open) {
+    document.querySelector("#roster-import-form").reset();
+    selectedRosterFile = null;
+    document.querySelector("#roster-file-meta").textContent = "支持 .xlsx / .csv，兼容四列模板（学生姓名、学号、导师姓名、硕士/博士；可选门禁工号、备注）";
+  }
+  setManagedDialog(rosterImportModal, open, "#roster-import-file");
+}
+
+function setAttendanceImportModal(open) {
+  if (!attendanceImportModal) return;
+  setAuthError(document.querySelector("#attendance-import-error"));
+  if (!open) {
+    document.querySelector("#attendance-import-form").reset();
+    selectedAttendanceFile = null;
+    document.querySelector("#attendance-file-meta").textContent = "支持 .xlsx / .csv（最大 10 MB），自动识别《事件列表》15 列字段";
+  }
+  setManagedDialog(attendanceImportModal, open, "#attendance-import-source");
 }
 
 function setModal(open) {
@@ -1391,6 +2089,7 @@ function applyRoleView(role, announce = false) {
   renderUpcoming();
   renderMeetingRooms();
   updateRoleGuide();
+  renderAttendance();
   if (announce) showToast(`已切换为${definition.label}模拟视图`);
 }
 
@@ -1448,6 +2147,7 @@ async function loadGuidePractice() {
       if (disposed || controller.signal.aborted || guidePracticeAbort !== controller) return;
       if (!guidePracticeFrame.contentDocument?.querySelector("#classroom")) return;
       try {
+        guidePracticeFrame.contentDocument.body?.classList?.toggle("cockpit-dark", cockpitTheme === "dark");
         guidePracticeFrame.hidden = false;
         guidePracticeCleanup = TutorialModel.mount(guidePracticeFrame.contentDocument, {
           assets,
@@ -1607,6 +2307,11 @@ function renderLaboratoryOptions() {
   const laboratoryNames = [...new Set([...activeLaboratories.map((item) => item.name), ...equipment.map((item) => item.lab)].filter(Boolean))];
   directoryFilter.innerHTML = `<option value="all">全部实验室</option>${laboratoryNames.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("")}`;
   directoryFilter.value = laboratoryNames.includes(selectedLaboratory) ? selectedLaboratory : "all";
+  const cockpitLabSelect = document.querySelector("#cockpit-lab-filter");
+  if (cockpitLabSelect) {
+    cockpitLabSelect.innerHTML = `<option value="">全部实验室</option>${activeLaboratories.map((lab) => `<option value="${escapeHtml(lab.id)}">${escapeHtml(lab.name)}</option>`).join("")}`;
+    cockpitLabSelect.value = activeLaboratories.some((lab) => lab.id === cockpitLabId) ? cockpitLabId : "";
+  }
 }
 
 function updateDateLabels() {
@@ -1705,21 +2410,46 @@ async function loadApplicationData() {
   const actualRole = currentUser?.role;
   const roomsPath = ["developer", "admin"].includes(actualRole) ? "/meeting-rooms?includeInactive=true" : "/meeting-rooms";
   const laboratoriesPath = ["developer", "admin"].includes(actualRole) ? "/laboratories?includeInactive=true" : "/laboratories";
-  const requests = [apiRequest("/equipment"), apiRequest("/reservations"), apiRequest(laboratoriesPath), apiRequest(roomsPath), apiRequest("/room-reservations"), apiRequest("/maintenance-records"), apiRequest("/procurement-records"), apiRequest("/my-reservations")];
+  const dashboardParams = new URLSearchParams({ range: cockpitRange });
+  if (cockpitLabId) dashboardParams.set("laboratoryId", cockpitLabId);
+  const requests = [
+    apiRequest("/equipment"),
+    apiRequest("/reservations"),
+    apiRequest(laboratoriesPath),
+    apiRequest(roomsPath),
+    apiRequest("/room-reservations"),
+    apiRequest("/maintenance-records"),
+    apiRequest("/procurement-records"),
+    apiRequest("/my-reservations"),
+    apiRequest(`/dashboard/summary?${dashboardParams.toString()}`),
+    apiRequest("/attendance/report"),
+    apiRequest("/attendance/summary"),
+    apiRequest("/attendance/imports"),
+    apiRequest(`/attendance/events?page=${attendanceEventsPagination.page}&pageSize=${attendanceEventsPagination.pageSize}`),
+    apiRequest("/attendance/roster")
+  ];
   if (actualRole === "developer" || actualRole === "admin") requests.push(apiRequest("/users"), apiRequest(`/audit-logs?page=1&pageSize=${auditPagination.pageSize}`));
   if (actualRole === "developer") requests.push(apiRequest("/update/status"));
   const result = await Promise.all(requests);
   if (disposed || logoutPending || epoch !== authEpoch) return false;
   [equipment, reservations, laboratories, meetingRooms, roomReservations, maintenanceRecords, procurementRecords] = result;
   myReservations = result[7] || [];
-  users = result[8] || [];
-  const updateStatusResult = actualRole === "developer" ? result[10] : null;
+  cockpitSummary = result[8] || null;
+  attendanceReport = result[9] || null;
+  attendanceSummary = result[10] || null;
+  attendanceImports = result[11] || [];
+  const attendanceEventsResult = result[12] || { items: [], pagination: attendanceEventsPagination };
+  attendanceEvents = attendanceEventsResult.items || [];
+  attendanceEventsPagination = attendanceEventsResult.pagination || attendanceEventsPagination;
+  attendanceRoster = result[13] || [];
+  users = actualRole === "developer" || actualRole === "admin" ? (result[14] || []) : [];
+  const auditResult = actualRole === "developer" || actualRole === "admin" ? (result[15] || { items: [], pagination: auditPagination }) : { items: [], pagination: auditPagination };
+  auditLogs = auditResult.items || [];
+  auditPagination = auditResult.pagination || auditPagination;
+  const updateStatusResult = actualRole === "developer" ? result[16] : null;
   updateStatus = updateStatusResult || updateStatus;
   if (["queued", "running"].includes(updateStatus?.state) && currentRole === "developer") startUpdateStatusPolling();
   else stopUpdateStatusPolling();
-  const auditResult = result[9] || { items: [], pagination: auditPagination };
-  auditLogs = auditResult.items || [];
-  auditPagination = auditResult.pagination || auditPagination;
   renderLaboratoryOptions();
   renderAll();
 }
@@ -1734,6 +2464,7 @@ async function enterApplication() {
   document.body.classList.add("authenticated");
   document.querySelector(".workspace-button > span:first-child").lastChild.textContent = " 全部实验室";
   applyRoleView(currentUser.role === "developer" ? readStoredRole() : currentUser.role);
+  if (typeof tutorial === "undefined" || !tutorial) document.querySelector('[data-view="cockpit"]')?.click?.();
   scheduleGreetingRefresh();
 }
 
@@ -1858,9 +2589,17 @@ document.addEventListener("keydown", (event) => {
   setEditMemberModal(false);
   setResetPasswordModal(false);
   setSelfPasswordModal(false);
+  setAttendanceImportModal(false);
+  setRosterModal(false);
+  setRosterImportModal(false);
   setDrawer(false);
   setGuideModal(false);
   setRoleMenu(false);
+  if (document.body.classList.contains("cockpit-fullscreen")) {
+    document.body.classList.remove("cockpit-fullscreen");
+    const fsBtn = document.querySelector("#cockpit-fullscreen-toggle");
+    if (fsBtn) { fsBtn.textContent = "⛶ 全屏展示"; fsBtn.setAttribute("aria-pressed", "false"); }
+  }
   if (roleMenuWasOpen) roleSwitcher.focus();
 });
 
@@ -2477,6 +3216,394 @@ document.querySelector("#calendar-refresh").addEventListener("click", async (eve
   }
 });
 document.querySelector("#view-all-equipment").addEventListener("click", () => document.querySelector('[data-view="equipment"]').click());
+document.querySelector("#cockpit-jump-attendance")?.addEventListener("click", () => document.querySelector('[data-view="attendance"]').click());
+document.querySelector("#cockpit-jump-equipment")?.addEventListener("click", () => document.querySelector('[data-view="equipment"]').click());
+document.querySelector("#cockpit-jump-overview")?.addEventListener("click", () => document.querySelector('[data-view="overview"]').click());
+
+document.querySelectorAll("[data-cockpit-range]").forEach((button) => button.addEventListener("click", async () => {
+  cockpitRange = button.dataset.cockpitRange;
+  try { await refreshCockpit(); } catch (error) { showToast(error.message || "运行统计刷新失败", "error"); }
+}));
+document.querySelectorAll("[data-cockpit-theme]").forEach((button) => button.addEventListener("click", () => {
+  applyStatsTheme(button.dataset.cockpitTheme);
+  renderCockpit();
+}));
+document.querySelector("#cockpit-lab-filter")?.addEventListener("change", async (event) => {
+  cockpitLabId = event.target.value;
+  try { await refreshCockpit(); } catch (error) { showToast(error.message || "实验室筛选失败", "error"); }
+});
+document.querySelector("#cockpit-lab-matrix")?.addEventListener("click", async (event) => {
+  const row = event.target.closest("[data-cockpit-lab-id]");
+  if (!row) return;
+  cockpitLabId = cockpitLabId === row.dataset.cockpitLabId ? "" : row.dataset.cockpitLabId;
+  const select = document.querySelector("#cockpit-lab-filter");
+  if (select) select.value = cockpitLabId;
+  try { await refreshCockpit(); } catch (error) { showToast(error.message || "实验室切换失败", "error"); }
+});
+document.querySelector("#cockpit-fullscreen-toggle")?.addEventListener("click", (event) => {
+  const next = !document.body.classList.contains("cockpit-fullscreen");
+  document.body.classList.toggle("cockpit-fullscreen", next);
+  event.currentTarget.textContent = next ? "✕ 退出全屏" : "⛶ 全屏展示";
+  event.currentTarget.setAttribute("aria-pressed", String(next));
+  scheduleCockpitChartResize();
+});
+const cockpitStageEl = document.querySelector(".cockpit-stage");
+if (cockpitStageEl && typeof browserWindow.ResizeObserver === "function") {
+  cockpitResizeObserver = new browserWindow.ResizeObserver(() => scheduleCockpitChartResize());
+  cockpitResizeObserver.observe(cockpitStageEl);
+}
+browserWindow.addEventListener("resize", scheduleCockpitChartResize);
+applyStatsTheme(cockpitTheme);
+document.querySelectorAll("#cockpit-open-import, #open-attendance-import").forEach((button) => button.addEventListener("click", () => setAttendanceImportModal(true)));
+document.querySelectorAll(".close-attendance-import-modal").forEach((button) => button.addEventListener("click", () => setAttendanceImportModal(false)));
+attendanceImportModal?.addEventListener("click", (event) => { if (event.target === attendanceImportModal) setAttendanceImportModal(false); });
+
+function updateSelectedAttendanceFile(file) {
+  selectedAttendanceFile = file || null;
+  const meta = document.querySelector("#attendance-file-meta");
+  if (!meta) return;
+  meta.textContent = file
+    ? `已选择：${file.name}（${(file.size / 1024).toFixed(1)} KB）`
+    : "支持 .xlsx / .csv（最大 10 MB），自动识别《事件列表》15 列字段";
+}
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return browserWindow.btoa(binary);
+}
+const attendanceFileInput = document.querySelector("#attendance-import-file");
+const attendanceDropzone = document.querySelector("#attendance-dropzone");
+attendanceFileInput?.addEventListener("change", () => updateSelectedAttendanceFile(attendanceFileInput.files?.[0]));
+attendanceDropzone?.addEventListener("dragover", (event) => { event.preventDefault(); attendanceDropzone.classList.add("is-dragover"); });
+attendanceDropzone?.addEventListener("dragleave", () => attendanceDropzone.classList.remove("is-dragover"));
+attendanceDropzone?.addEventListener("drop", (event) => {
+  event.preventDefault();
+  attendanceDropzone.classList.remove("is-dragover");
+  const file = event.dataTransfer?.files?.[0];
+  if (file) updateSelectedAttendanceFile(file);
+});
+
+document.querySelector("#attendance-import-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const submit = event.submitter;
+  const errorEl = document.querySelector("#attendance-import-error");
+  setAuthError(errorEl);
+  const file = selectedAttendanceFile || attendanceFileInput?.files?.[0];
+  if (!file) { setAuthError(errorEl, "请先选择海康门禁 .xlsx 或 .csv 文件"); return; }
+  if (file.size > 10 * 1024 * 1024) { setAuthError(errorEl, "文件体积不能超过 10 MB"); return; }
+  submit.disabled = true;
+  try {
+    const contentBase64 = arrayBufferToBase64(await file.arrayBuffer());
+    const result = await apiRequest("/attendance/import", {
+      method: "POST",
+      body: JSON.stringify({
+        fileName: file.name,
+        sourceLabel: document.querySelector("#attendance-import-source").value.trim() || "主门禁 · 1号门",
+        contentBase64
+      })
+    });
+    setAttendanceImportModal(false);
+    await Promise.all([refreshAttendance({ resetEventsPage: true }), refreshCockpit(), refreshAuditLogs().catch(() => {})]);
+    const rec = result.importRecord;
+    showToast(`导入成功：新增 ${rec.insertedRows} 条（跳过重复 ${rec.duplicateRows} 条），识别 ${result.uniquePeopleCount} 名成员`);
+  } catch (error) {
+    setAuthError(errorEl, error.message || "考勤表导入失败");
+    showToast(error.message || "考勤表导入失败", "error");
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+document.querySelectorAll("[data-attendance-tab]").forEach((tab) => tab.addEventListener("click", async () => {
+  const nextTab = tab.dataset.attendanceTab;
+  const prevTab = activeAttendanceTab;
+  activeAttendanceTab = nextTab;
+  document.querySelectorAll("[data-attendance-tab]").forEach((item) => {
+    const active = item === tab;
+    item.classList.toggle("active", active);
+    item.setAttribute("aria-selected", String(active));
+  });
+  const activePanelKey = nextTab === "advisor" ? "report" : nextTab;
+  ["report", "roster", "events"].forEach((key) => {
+    const panel = document.querySelector(`#attendance-panel-${key}`);
+    if (panel) panel.hidden = key !== activePanelKey;
+  });
+  if (nextTab === "advisor") {
+    if (!selectedAttendanceAdvisor) {
+      selectedAttendanceAdvisor = attendanceReport?.defaultAdvisor || attendanceReport?.allAdvisorSummaries?.[0]?.advisorName || attendanceReport?.advisors?.[0] || "";
+    }
+    const advSelect = document.querySelector("#att-report-advisor");
+    if (advSelect) advSelect.value = selectedAttendanceAdvisor;
+    try { await refreshAttendanceReport(); } catch (error) { showToast(error.message || "导师分表加载失败", "error"); }
+  } else if (nextTab === "report" && prevTab === "advisor") {
+    const advSelect = document.querySelector("#att-report-advisor");
+    if (advSelect) advSelect.value = "";
+    try { await refreshAttendanceReport(); } catch (error) { showToast(error.message || "管理总表加载失败", "error"); }
+  } else {
+    renderAttendance();
+  }
+}));
+
+document.querySelector("#att-advisor-chips")?.addEventListener("click", async (event) => {
+  const chip = event.target.closest("[data-pick-advisor]");
+  if (!chip) return;
+  selectedAttendanceAdvisor = chip.dataset.pickAdvisor;
+  const advSelect = document.querySelector("#att-report-advisor");
+  if (advSelect) advSelect.value = selectedAttendanceAdvisor;
+  try { await refreshAttendanceReport(); } catch (error) { showToast(error.message || "导师分表切换失败", "error"); }
+});
+
+document.querySelector("#attendance-print-report")?.addEventListener("click", () => {
+  if (tutorial) { showToast("演示中不触发打印"); return; }
+  browserWindow.print();
+});
+
+document.querySelector("#att-report-export-csv")?.addEventListener("click", () => {
+  if (tutorial) { showToast("演示中不导出真实文件"); return; }
+  if (!attendanceReport?.students?.length) { showToast("当前没有可导出的学生考勤数据", "error"); return; }
+  const safeCell = (val) => {
+    const raw = String(val ?? "");
+    const safe = /^[\t\r ]*[=+@-]/.test(raw) ? `'${raw}` : raw;
+    return `"${safe.replaceAll('"', '""')}"`;
+  };
+  const rows = [
+    ["姓名", "学号", "导师", "层次", "到岗天数", "通过次数", "到岗日期"],
+    ...attendanceReport.students.map((s) => [s.studentName, s.studentNo, s.advisorName, s.degreeLevel, s.daysCount, s.passCount, s.datesDisplay])
+  ];
+  const csv = `\ufeff${rows.map((r) => r.map(safeCell).join(",")).join("\r\n")}`;
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `${attendanceReport.reportTitle || "考勤统计"}-${attendanceReport.range.dateFrom}_${attendanceReport.range.dateTo}.csv`;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+});
+
+document.querySelector("#attendance-report-filter-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try { await refreshAttendanceReport(); } catch (error) { showToast(error.message || "考勤查询失败", "error"); }
+});
+document.querySelector("#att-report-month")?.addEventListener("change", async (event) => {
+  const month = event.target.value;
+  if (month) {
+    document.querySelector("#att-report-date-from").value = "";
+    document.querySelector("#att-report-date-to").value = "";
+  }
+  try {
+    await refreshAttendanceReport();
+    if (attendanceReport?.range) {
+      document.querySelector("#att-report-date-from").value = attendanceReport.range.dateFrom || "";
+      document.querySelector("#att-report-date-to").value = attendanceReport.range.dateTo || "";
+    }
+  } catch (error) { showToast(error.message || "月份切换失败", "error"); }
+});
+["#att-report-date-from", "#att-report-date-to"].forEach((sel) => {
+  document.querySelector(sel)?.addEventListener("change", () => {
+    const m = document.querySelector("#att-report-month");
+    if (m) m.value = "";
+  });
+});
+document.querySelector("#att-report-advisor")?.addEventListener("change", (event) => {
+  selectedAttendanceAdvisor = event.target.value;
+  refreshAttendanceReport().catch((error) => showToast(error.message || "导师筛选失败", "error"));
+});
+document.querySelector("#att-report-search")?.addEventListener("input", debounce(() => {
+  refreshAttendanceReport().catch(() => {});
+}));
+document.querySelector("#att-report-reset")?.addEventListener("click", async () => {
+  document.querySelector("#attendance-report-filter-form").reset();
+  if (activeAttendanceTab === "advisor") {
+    const advSelect = document.querySelector("#att-report-advisor");
+    if (advSelect) advSelect.value = selectedAttendanceAdvisor;
+  }
+  try { await refreshAttendanceReport(); } catch (error) { showToast(error.message || "重置失败", "error"); }
+});
+
+document.querySelector("#open-roster-form")?.addEventListener("click", () => setRosterModal(true));
+document.querySelectorAll(".close-roster-modal").forEach((b) => b.addEventListener("click", () => setRosterModal(false)));
+rosterModal?.addEventListener("click", (event) => { if (event.target === rosterModal) setRosterModal(false); });
+document.querySelector("#roster-search")?.addEventListener("input", debounce(renderAttendanceRoster));
+document.querySelector("#roster-advisor-user")?.addEventListener("change", (event) => {
+  const chosen = users.find((u) => u.id === event.target.value);
+  const nameInput = document.querySelector("#roster-advisor-name");
+  if (chosen && nameInput && !nameInput.value.trim()) nameInput.value = chosen.displayName;
+});
+document.querySelector("#roster-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const submit = event.submitter;
+  const errorEl = document.querySelector("#roster-error");
+  setAuthError(errorEl);
+  submit.disabled = true;
+  try {
+    const payload = {
+      studentName: document.querySelector("#roster-student-name").value.trim(),
+      studentNo: document.querySelector("#roster-student-no").value.trim(),
+      employeeNo: document.querySelector("#roster-employee-no").value.trim(),
+      advisorName: document.querySelector("#roster-advisor-name").value.trim(),
+      advisorUserId: document.querySelector("#roster-advisor-user").value || null,
+      degreeLevel: document.querySelector("#roster-degree-level").value,
+      notes: document.querySelector("#roster-notes").value.trim()
+    };
+    const isEdit = Boolean(editingRoster);
+    await apiRequest(isEdit ? `/attendance/roster/${encodeURIComponent(editingRoster.id)}` : "/attendance/roster", {
+      method: isEdit ? "PATCH" : "POST",
+      body: JSON.stringify(payload)
+    });
+    setRosterModal(false);
+    await Promise.all([refreshAttendanceRoster(), refreshAttendanceReport(), refreshCockpit(), refreshAuditLogs().catch(() => {})]);
+    showToast(isEdit ? "学生名单信息已更新" : "学生已加入考勤名单");
+  } catch (error) {
+    setAuthError(errorEl, error.message || "保存失败");
+    showToast(error.message || "保存失败", "error");
+  } finally {
+    submit.disabled = false;
+  }
+});
+document.querySelector("#attendance-roster-body")?.addEventListener("click", async (event) => {
+  const editBtn = event.target.closest(".edit-roster-action");
+  if (editBtn) {
+    const target = attendanceRoster.find((item) => item.id === editBtn.dataset.rosterId);
+    if (target) setRosterModal(true, target);
+    return;
+  }
+  const delBtn = event.target.closest(".delete-roster-action");
+  if (!delBtn || !window.confirm("确认将该学生从考勤名单中移除？")) return;
+  delBtn.disabled = true;
+  try {
+    await apiRequest(`/attendance/roster/${encodeURIComponent(delBtn.dataset.rosterId)}`, { method: "DELETE" });
+    await Promise.all([refreshAttendanceRoster(), refreshAttendanceReport(), refreshCockpit(), refreshAuditLogs().catch(() => {})]);
+    showToast("已从考勤名单移除");
+  } catch (error) {
+    showToast(error.message || "删除失败", "error");
+    delBtn.disabled = false;
+  }
+});
+
+document.querySelectorAll("#open-roster-import, #roster-tab-import").forEach((b) => b.addEventListener("click", () => setRosterImportModal(true)));
+document.querySelectorAll(".close-roster-import-modal").forEach((b) => b.addEventListener("click", () => setRosterImportModal(false)));
+rosterImportModal?.addEventListener("click", (event) => { if (event.target === rosterImportModal) setRosterImportModal(false); });
+function updateSelectedRosterFile(file) {
+  selectedRosterFile = file || null;
+  const meta = document.querySelector("#roster-file-meta");
+  if (!meta) return;
+  meta.textContent = file
+    ? `已选择：${file.name}（${(file.size / 1024).toFixed(1)} KB）`
+    : "支持 .xlsx / .csv，兼容四列模板（学生姓名、学号、导师姓名、硕士/博士；可选门禁工号、备注）";
+}
+const rosterFileInput = document.querySelector("#roster-import-file");
+const rosterDropzone = document.querySelector("#roster-dropzone");
+rosterFileInput?.addEventListener("change", () => updateSelectedRosterFile(rosterFileInput.files?.[0]));
+rosterDropzone?.addEventListener("dragover", (event) => { event.preventDefault(); rosterDropzone.classList.add("is-dragover"); });
+rosterDropzone?.addEventListener("dragleave", () => rosterDropzone.classList.remove("is-dragover"));
+rosterDropzone?.addEventListener("drop", (event) => {
+  event.preventDefault();
+  rosterDropzone.classList.remove("is-dragover");
+  const file = event.dataTransfer?.files?.[0];
+  if (file) updateSelectedRosterFile(file);
+});
+document.querySelector("#roster-import-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const submit = event.submitter;
+  const errorEl = document.querySelector("#roster-import-error");
+  setAuthError(errorEl);
+  const file = selectedRosterFile || rosterFileInput?.files?.[0];
+  if (!file) { setAuthError(errorEl, "请先选择学生名单 .xlsx 或 .csv 文件"); return; }
+  submit.disabled = true;
+  try {
+    const contentBase64 = arrayBufferToBase64(await file.arrayBuffer());
+    const result = await apiRequest("/attendance/roster/import", {
+      method: "POST",
+      body: JSON.stringify({ fileName: file.name, contentBase64 })
+    });
+    setRosterImportModal(false);
+    await Promise.all([refreshAttendanceRoster(), refreshAttendanceReport(), refreshCockpit(), refreshAuditLogs().catch(() => {})]);
+    showToast(`名单导入完成：新增 ${result.inserted} 人，更新 ${result.updated} 人`);
+  } catch (error) {
+    setAuthError(errorEl, error.message || "名单导入失败");
+    showToast(error.message || "名单导入失败", "error");
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+document.querySelector("#attendance-filter-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try { await refreshAttendance({ resetEventsPage: true }); }
+  catch (error) { showToast(error.message || "考勤筛选失败", "error"); }
+});
+document.querySelector("#attendance-search")?.addEventListener("input", debounce(() => {
+  refreshAttendance({ resetEventsPage: true }).catch(() => {});
+}));
+["#attendance-source-filter", "#attendance-exclude-test-toggle"].forEach((sel) => {
+  document.querySelector(sel)?.addEventListener("change", () => {
+    refreshAttendance({ resetEventsPage: true }).catch((error) => showToast(error.message || "考勤刷新失败", "error"));
+  });
+});
+document.querySelector("#attendance-filter-reset")?.addEventListener("click", async () => {
+  document.querySelector("#attendance-filter-form").reset();
+  const excl = document.querySelector("#attendance-exclude-test-toggle");
+  if (excl) excl.checked = true;
+  activeAttendanceCategory = "";
+  document.querySelectorAll("[data-attendance-category]").forEach((btn) => {
+    const active = btn.dataset.attendanceCategory === "";
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  });
+  try { await refreshAttendance({ resetEventsPage: true }); }
+  catch (error) { showToast(error.message || "考勤重置失败", "error"); }
+});
+document.querySelectorAll("[data-attendance-category]").forEach((button) => button.addEventListener("click", async () => {
+  activeAttendanceCategory = button.dataset.attendanceCategory;
+  document.querySelectorAll("[data-attendance-category]").forEach((item) => {
+    const active = item === button;
+    item.classList.toggle("active", active);
+    item.setAttribute("aria-pressed", String(active));
+  });
+  try { await refreshAttendance({ resetEventsPage: true }); }
+  catch (error) { showToast(error.message || "筛选失败", "error"); }
+}));
+document.querySelector("#attendance-events-prev")?.addEventListener("click", async () => {
+  if (attendanceEventsPagination.page <= 1) return;
+  attendanceEventsPagination.page -= 1;
+  await refreshAttendance();
+});
+document.querySelector("#attendance-events-next")?.addEventListener("click", async () => {
+  if (attendanceEventsPagination.page >= attendanceEventsPagination.totalPages) return;
+  attendanceEventsPagination.page += 1;
+  await refreshAttendance();
+});
+document.querySelector("#attendance-imports-list")?.addEventListener("click", async (event) => {
+  const button = event.target.closest(".delete-import-action");
+  if (!button || !window.confirm("确认删除该导入批次及其关联的考勤事件记录？")) return;
+  button.disabled = true;
+  try {
+    const res = await apiRequest(`/attendance/imports/${encodeURIComponent(button.dataset.importId)}`, { method: "DELETE" });
+    await Promise.all([refreshAttendance({ resetEventsPage: true }), refreshCockpit(), refreshAuditLogs().catch(() => {})]);
+    showToast(`已删除导入批次（移除 ${res.deletedEvents} 条事件）`);
+  } catch (error) {
+    showToast(error.message || "删除导入批次失败", "error");
+    button.disabled = false;
+  }
+});
+document.querySelector("#attendance-export-csv")?.addEventListener("click", () => {
+  if (tutorial) { showToast("演示中不导出真实文件"); return; }
+  const params = attendanceFilterParams();
+  if (activeAttendanceCategory) params.set("category", activeAttendanceCategory);
+  const link = document.createElement("a");
+  link.href = `/api/attendance/events.csv?${params.toString()}`;
+  link.download = `考勤门禁日志-${currentDate}.csv`;
+  document.body.append(link);
+  link.click();
+  link.remove();
+});
+
 document.querySelectorAll(".demo-action").forEach((button) => button.addEventListener("click", () => showToast(button.dataset.message)));
 roleSwitcher.addEventListener("click", () => setRoleMenu(roleMenu.hidden));
 document.querySelector("#logout-button").addEventListener("click", logout);
@@ -2682,6 +3809,9 @@ return {
     stopGreetingRefresh();
     stopUpdateStatusPolling();
     clearGuidePractice();
+    cockpitResizeObserver?.disconnect();
+    cockpitResizeObserver = null;
+    browserWindow.removeEventListener("resize", scheduleCockpitChartResize);
     for (const id of tutorialTimeouts) globalThis.clearTimeout(id);
     for (const id of tutorialIntervals) globalThis.clearInterval(id);
     for (const id of tutorialFrames) globalThis.cancelAnimationFrame(id);

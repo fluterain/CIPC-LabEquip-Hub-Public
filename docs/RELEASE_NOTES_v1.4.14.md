@@ -27,7 +27,7 @@
 curl --fail --location --retry 3 --connect-timeout 10 \
   https://raw.githubusercontent.com/fluterain/CIPC-LabEquip-Hub-Public/v1.4.14/scripts/upgrade-lan-from-v1.3.sh \
   -o /tmp/upgrade-lan-from-v1.4.14.sh && \
-sudo bash /tmp/upgrade-lan-from-v1.4.14.sh v1.4.14
+sudo env UPDATE_REPOSITORY=fluterain/CIPC-LabEquip-Hub-Public bash /tmp/upgrade-lan-from-v1.4.14.sh v1.4.14
 ```
 
 升级前后检查、日志和失败处理见 [发布、迁移与部署流程](RELEASE_AND_MIGRATION.md#upgrade-v1-4-14)。
