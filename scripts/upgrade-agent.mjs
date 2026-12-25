@@ -295,4 +295,16 @@ export async function runCli(args = process.argv.slice(2), env = process.env) {
   return ["failed", "busy"].includes(result.state) ? 1 : 0;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) runCli().then((code) => { process.exitCode = code; }).catch((error) => { console.error(error.message); process.exitCode = 1; });
+export function isMainModule(argvPath = process.argv[1], moduleUrl = import.meta.url) {
+  if (!argvPath) return false;
+  const target = fileURLToPath(moduleUrl);
+  const resolved = resolve(argvPath);
+  if (resolved === target) return true;
+  try {
+    return fs.realpathSync(resolved) === fs.realpathSync(target);
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) runCli().then((code) => { process.exitCode = code; }).catch((error) => { console.error(error.message); process.exitCode = 1; });

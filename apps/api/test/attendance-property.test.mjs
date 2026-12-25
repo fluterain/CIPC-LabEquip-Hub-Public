@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import { deflateRawSync } from "node:zlib";
 import { createDatabase } from "../lib/database.mjs";
 import { createService } from "../lib/service.mjs";
@@ -140,6 +141,104 @@ describe("spreadsheet parser, attendance analytics, facility records, and cockpi
     assert.equal(service.listAttendanceImports().length, 0);
     assert.equal(service.listAttendanceRoster().length, 0);
     db.close();
+  });
+
+  it("keeps summary, daily trend and monthly totals aligned beyond 186 days", (t) => {
+    const db = createDatabase(":memory:", { seedUsers: false });
+    t.after(() => db.close());
+    const service = createService(db);
+    const actor = { role: "developer", displayName: "演示用户" };
+    service.createAttendanceRosterEntry({ studentName: "示例甲", studentNo: "S101", employeeNo: "101", advisorName: "导师甲/导师乙/导师甲", degreeLevel: "硕士" }, actor);
+    const rows = [sampleHikvisionRows[0], ...sampleHikvisionRows.slice(2, 5).map((row, i) => {
+      const copy = [...row];
+      if (!i) copy[5] = "2026/01/01 08:30:10";
+      return copy;
+    })];
+    service.importAttendance({ fileName: "year.xlsx", contentBase64: buildHikvisionXlsx(rows).toString("base64") }, actor);
+    const dashboard = service.getDashboardSummary({ range: "all" }, actor);
+    const report = service.getAttendanceReport(dashboard.meta, actor);
+    assert.equal(dashboard.meta.totalCalendarDays, 355);
+    assert.equal(dashboard.attendance.dailyPersonDays.length, 355);
+    assert.deepEqual(dashboard.attendance.dailyPersonDays.at(-1), { date: "2026-12-21", count: 1 });
+    assert.equal(dashboard.attendance.rosterSummary.personDays, 2);
+    assert.equal(report.months.length, 12);
+    assert.equal(report.months.reduce((sum, month) => sum + month.grandTotal, 0), 2);
+    assert.deepEqual(report.advisorBreakdown.map(row => row.personDays), [2, 2]);
+    assert.equal(service.getDashboardSummary({ range: "7d" }).attendance.rosterSummary.personDays, 1);
+    assert.equal(dashboard.attendance.topStudents[0].employeeNo, undefined);
+    const large = service.getAttendanceReport({ dateFrom: "2000-01-01", dateTo: "2026-12-31" });
+    assert.equal(large.range.matrixAvailable, false);
+    assert.equal(large.summary.personDays, 2);
+    assert.equal(large.months.length, 0);
+  });
+
+  it("does not attribute shared meeting rooms to the selected equipment lab", (t) => {
+    const db = createDatabase(":memory:", { seedUsers: false });
+    t.after(() => db.close());
+    const service = createService(db);
+    const actor = { role: "developer", displayName: "演示用户" };
+    const lab = service.listLaboratories()[0];
+    const room = service.createMeetingRoom({ name: "演示会议室", code: "DEMO-01", capacity: 4 }, actor);
+    service.createRoomReservation({ meetingRoomId: room.id, date: "2099-01-01", start: "10:00", end: "11:30", people: 2, purpose: "演示" }, actor);
+    assert.equal(service.getDashboardSummary().equipment.roomReservationHours, 1.5);
+    const scoped = service.getDashboardSummary({ laboratoryId: lab.id });
+    assert.equal(scoped.equipment.roomReservationHours, 0);
+    assert.equal(scoped.equipment.roomReservationCount, 0);
+    assert.match(scoped.monitorIndicators[4].note, /不含会议室/);
+    assert.equal(scoped.meta.hasAuthAttempts, false);
+    assert.equal(scoped.monitorIndicators[2].value, "—");
+    assert.equal(scoped.monitorIndicators[0].value, "—");
+    assert.equal(scoped.monitorIndicators[0].status, "empty");
+    assert.equal(scoped.attendance.totals.passRate, null);
+    assert.equal(scoped.equipment.availabilityRate, null);
+  });
+
+  it("matches 3 equipment reservations + 1 shared room reservation (4h total, 3h single lab) and handles ambiguous same-name students", (t) => {
+    const db = createDatabase(":memory:", { seedUsers: false });
+    t.after(() => db.close());
+    const service = createService(db);
+    const actor = { id: null, username: "dev", role: "developer", displayName: "演示用户" };
+    const lab = service.listLaboratories()[0];
+    const eq = service.createEquipment({ name: "频谱仪A", code: "SPEC-A", lab: lab.name, owner: "保管甲", metric: "26GHz", status: "available" }, actor);
+    for (const [start, end] of [["09:00", "10:00"], ["10:00", "11:00"], ["14:00", "15:00"]]) {
+      service.createReservation({ equipmentId: eq.id, date: "2099-02-01", start, end, people: 2, purpose: "测试预约" }, actor);
+    }
+    const room = service.createMeetingRoom({ name: "共享会议室", code: "SHARE-01", capacity: 10 }, actor);
+    service.createRoomReservation({ meetingRoomId: room.id, date: "2099-02-01", start: "15:00", end: "16:00", people: 4, purpose: "组会" }, actor);
+
+    const allDash = service.getDashboardSummary({}, actor);
+    assert.equal(allDash.equipment.reservationHours, 3);
+    assert.equal(allDash.equipment.roomReservationHours, 1);
+    assert.equal(Number((allDash.equipment.reservationHours + allDash.equipment.roomReservationHours).toFixed(1)), 4);
+
+    const labDash = service.getDashboardSummary({ laboratoryId: lab.id }, actor);
+    assert.equal(labDash.equipment.reservationHours, 3);
+    assert.equal(labDash.equipment.roomReservationHours, 0);
+    assert.equal(Number((labDash.equipment.reservationHours + labDash.equipment.roomReservationHours).toFixed(1)), 3);
+
+    // Same-name students without employeeNo must not be ambiguously matched; one with matching employeeNo matches unambiguously
+    service.createAttendanceRosterEntry({ studentName: "同名学生", studentNo: "S201", employeeNo: "201", advisorName: "导师一", degreeLevel: "硕士" }, actor);
+    service.createAttendanceRosterEntry({ studentName: "同名学生", studentNo: "S202", employeeNo: "", advisorName: "导师二", degreeLevel: "博士" }, actor);
+    service.createAttendanceRosterEntry({ studentName: "唯一学生", studentNo: "S203", employeeNo: "", advisorName: "导师一/导师二", degreeLevel: "硕士" }, actor);
+    const rows = [
+      sampleHikvisionRows[0],
+      ["201", "同名学生", "", "事件", "人脸认证通过", "2026/12/20 09:00:00", "", 1, 1, "IN", "上班", "", "", "", 501],
+      ["999", "同名学生", "", "事件", "人脸认证通过", "2026/12/20 09:05:00", "", 1, 1, "IN", "上班", "", "", "", 502],
+      ["", "唯一学生", "", "事件", "人脸认证通过", "2026/12/20 09:10:00", "", 1, 1, "IN", "上班", "", "", "", 503],
+      ["", "唯一学生", "", "事件", "人脸认证通过", "2026/12/20 18:10:00", "", 1, 1, "IN", "下班", "", "", "", 504]
+    ];
+    service.importAttendance({ fileName: "same-name.xlsx", contentBase64: buildHikvisionXlsx(rows).toString("base64") }, actor);
+    const rep = service.getAttendanceReport({ month: "2026-12" }, actor);
+    const matched201 = rep.students.find((s) => s.studentNo === "S201");
+    const unmatched202 = rep.students.find((s) => s.studentNo === "S202");
+    const uniqueStu = rep.students.find((s) => s.studentNo === "S203");
+    assert.equal(matched201.daysCount, 1);
+    assert.equal(unmatched202.daysCount, 0);
+    assert.equal(uniqueStu.daysCount, 1);
+    assert.equal(uniqueStu.passCount, 2);
+    assert.equal(rep.summary.personDays, 2);
+    assert.equal(rep.unmatchedPeople.length, 1);
+    assert.equal(rep.unmatchedPeople[0].employeeNo, "999");
   });
 
   it("imports, deduplicates, summarizes attendance, and serves cockpit summary over HTTP", async () => {
@@ -294,7 +393,7 @@ describe("spreadsheet parser, attendance analytics, facility records, and cockpi
     }
   });
 
-  it("parses four-column student roster template with co-advisors and imports safely via CLI script", () => {
+  it("parses four-column student roster template with co-advisors and imports safely via CLI script", async () => {
     const fourColRows = [
       ["学生姓名", "学号", "导师姓名", "硕士/博士"],
       ["合成学生甲", "", "合成导师一", "博士"],
@@ -365,6 +464,15 @@ describe("spreadsheet parser, attendance analytics, facility records, and cockpi
       } finally {
         checkDb.close();
       }
+      // Verify symlink invocation of import-attendance-roster.mjs executes identically to direct invocation
+      const linkRoot = path.join(tmpDir, "current-link");
+      const realRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+      const { symlinkSync } = await import("node:fs");
+      const { spawnSync } = await import("node:child_process");
+      symlinkSync(realRoot, linkRoot);
+      const symlinkDry = spawnSync(process.execPath, [path.join(linkRoot, "scripts/import-attendance-roster.mjs"), xlsxPath, "--db", dbPath, "--dry-run"], { encoding: "utf8" });
+      assert.equal(symlinkDry.status, 0, symlinkDry.stderr);
+      assert.match(symlinkDry.stdout, /解析有效学生：3 人/);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }

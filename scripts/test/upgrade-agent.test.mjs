@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createUpgradeAgent, resolveServiceIdentity } from "../upgrade-agent.mjs";
@@ -287,4 +287,19 @@ test("Linux legacy installed flock unit remains usable after an archive code upg
   assert.match(legacy, /没有待处理/);
   const direct = execFileSync(process.execPath, [script, "--once"], { env, encoding: "utf8", timeout: 5000 });
   assert.match(direct, /没有待处理/);
+});
+
+test("CLI main entrypoint runs identically via real path and symlink path", async (t) => {
+  const { spawnSync } = await import("node:child_process");
+  const root = fs.mkdtempSync(join(tmpdir(), "upgrade-agent-symlink-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const realProject = resolve(fileURLToPath(new URL("../..", import.meta.url)));
+  const linkProject = join(root, "current");
+  fs.symlinkSync(realProject, linkProject);
+  const realRes = spawnSync(process.execPath, [join(realProject, "scripts/upgrade-agent.mjs")], { encoding: "utf8" });
+  const linkRes = spawnSync(process.execPath, [join(linkProject, "scripts/upgrade-agent.mjs")], { encoding: "utf8" });
+  assert.equal(realRes.status, 1);
+  assert.equal(linkRes.status, 1);
+  assert.match(linkRes.stderr, /用法：upgrade-agent\.mjs/);
+  assert.equal(linkRes.stderr, realRes.stderr);
 });

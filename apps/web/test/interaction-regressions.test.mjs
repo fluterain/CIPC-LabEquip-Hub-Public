@@ -10,7 +10,8 @@ function functionSource(name) {
   return source.slice(match.index, source.indexOf("\n}", match.index) + 2);
 }
 function handlerSource(selector, event = "submit") {
-  const start = source.indexOf(`document.querySelector("${selector}").addEventListener("${event}"`);
+  let start = source.indexOf(`document.querySelector("${selector}").addEventListener("${event}"`);
+  if (start === -1) start = source.indexOf(`document.querySelector("${selector}")?.addEventListener("${event}"`);
   assert.notEqual(start, -1, `production handler ${selector} exists`);
   return source.slice(start, source.indexOf("\n});", start) + 4);
 }
@@ -58,6 +59,108 @@ function harness(overrides = {}) {
   if (source.includes("function refreshAfterMutation(")) vm.runInContext(functionSource("refreshAfterMutation"), context);
   return { context, node, calls, toasts, closed, run: text => vm.runInContext(text, context) };
 }
+
+test("login loads only daily and role-specific data and opens the same workbench for all roles", async () => {
+  for (const role of ["member", "admin", "developer"]) {
+    const calls = [];
+    const h = harness({
+      currentUser: { role }, auditPagination: { pageSize: 20 }, updateStatus: null,
+      resetStatistics() {}, stopUpdateStatusPolling() {}, readStoredRole: () => role,
+      apiRequest: async (path) => {
+        calls.push(path);
+        if (path === "/users") return [{ id: "staff" }];
+        if (path.startsWith("/audit-logs")) return { items: [{ id: "audit" }] };
+        if (path === "/update/status") return { state: "idle" };
+        return [];
+      }
+    });
+    const selected = [];
+    h.node(".workspace-button > span:first-child").lastChild = {};
+    for (const view of ["overview", "cockpit"]) h.node(`[data-view="${view}"]`).click = () => selected.push(view);
+    h.run(functionSource("loadApplicationData"));
+    h.run(functionSource("enterApplication"));
+    await h.context.enterApplication();
+    assert.deepEqual(selected, ["overview"]);
+    assert.equal(calls.some(path => /^\/(dashboard|attendance)\//.test(path)), false);
+    assert.equal(h.context.users[0]?.id, role === "member" ? undefined : "staff");
+    assert.equal(h.context.auditLogs[0]?.id, role === "member" ? undefined : "audit");
+    assert.equal(h.context.updateStatus?.state, role === "developer" ? "idle" : undefined);
+  }
+});
+
+test("statistics request only the active tab, with no raw events for an attendance report", async () => {
+  const calls = [];
+  const h = harness({
+    URLSearchParams, cockpitRange: "7d", cockpitLabId: "lab1", activeAttendanceCategory: "",
+    attendanceEventsPagination: { page: 1, pageSize: 20 },
+    attendanceReportParams: () => new URLSearchParams({ dateFrom: "2026-12-15" }),
+    attendanceFilterParams: () => new URLSearchParams(),
+    apiRequest: async path => { calls.push(path); }
+  });
+  h.run(functionSource("requestStatistics"));
+  await h.context.requestStatistics("cockpit");
+  await h.context.requestStatistics("attendance", "report");
+  assert.deepEqual(calls, ["/dashboard/summary?range=7d&laboratoryId=lab1", "/attendance/report?dateFrom=2026-12-15"]);
+  await h.context.requestStatistics("attendance", "roster");
+  assert.equal(calls.at(-1), "/attendance/roster");
+  await h.context.requestStatistics("attendance", "events");
+  assert.deepEqual(calls.slice(3).map(path => path.split("?")[0]), ["/attendance/summary", "/attendance/events", "/attendance/imports"]);
+});
+
+test("slow, failed and signed-out statistics requests cannot replace newer results", async () => {
+  const pending = [];
+  const rendered = [];
+  const h = harness({
+    statsRequestId: 0, activeAttendanceTab: "report",
+    requestStatistics: () => new Promise((resolve, reject) => pending.push({ resolve, reject })),
+    renderCockpit: () => rendered.push(h.context.cockpitSummary),
+    updateCockpitRangeButtons() {}, scheduleCockpitChartResize() {}
+  });
+  h.node(".nav-item.active").dataset.view = "cockpit";
+  h.node("#cockpit-view").querySelector = h.node;
+  h.node("#cockpit-view").querySelectorAll = () => [];
+  h.node(".stats-load-status").querySelector = h.node;
+  h.run(functionSource("refreshStatistics"));
+  const first = h.context.refreshStatistics();
+  const latest = h.context.refreshStatistics();
+  pending[1].resolve("latest");
+  await latest;
+  pending[0].resolve("stale");
+  await first;
+  const failed = h.context.refreshStatistics();
+  pending[2].reject(new Error("unavailable"));
+  await failed;
+  assert.equal(h.node("button").hidden, false);
+  const retry = h.context.refreshStatistics();
+  h.context.authEpoch += 1;
+  pending[3].resolve("previous user");
+  await retry;
+  assert.deepEqual(rendered, ["latest"]);
+});
+
+test("jumping from cockpit to attendance report resets residual advisor, month, and search filters and carries dates", () => {
+  let switchedTab = "";
+  let clickedNav = false;
+  const h = harness({
+    cockpitSummary: { meta: { dateFrom: "2026-11-23", dateTo: "2026-12-22" } },
+    selectedAttendanceAdvisor: "示例导师甲",
+    setAttendanceTab(tab) { switchedTab = tab; }
+  });
+  h.node("#att-report-month").value = "2026-11";
+  h.node("#att-report-advisor").value = "示例导师甲";
+  h.node("#att-report-search").value = "残留关键词";
+  h.node('[data-view="attendance"]').click = () => { clickedNav = true; };
+  h.run(handlerSource("#cockpit-jump-attendance", "click"));
+  h.node("#cockpit-jump-attendance").click();
+  assert.equal(switchedTab, "report");
+  assert.equal(h.context.selectedAttendanceAdvisor, "");
+  assert.equal(h.node("#att-report-month").value, "");
+  assert.equal(h.node("#att-report-advisor").value, "");
+  assert.equal(h.node("#att-report-search").value, "");
+  assert.equal(h.node("#att-report-date-from").value, "2026-11-23");
+  assert.equal(h.node("#att-report-date-to").value, "2026-12-22");
+  assert.equal(clickedNav, true);
+});
 
 // Execute the actual DOM handlers, retaining state between the two booking paths.
 test("room booking then equipment drawer submits an equipment reservation", async () => {

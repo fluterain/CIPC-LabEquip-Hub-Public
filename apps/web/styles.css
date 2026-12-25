@@ -559,12 +559,29 @@ button {
   margin-bottom: 18px;
 }
 .stat-card {
+  min-width: 0;
+  text-align: left;
+  cursor: pointer;
   min-height: 135px;
   padding: 19px 20px;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--surface);
   box-shadow: var(--shadow);
+}
+.stat-card:hover,
+.stat-card:focus-visible {
+  border-color: var(--orange);
+}
+@media (max-width: 440px) {
+  .breadcrumb span { display: none; }
+}
+.stat-card .stat-value { display: block; }
+.stat-card .stat-meta { justify-content: space-between; }
+.stat-meta span:first-child {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .stat-card-orange {
   border-color: #f5ddd3;
@@ -1439,11 +1456,7 @@ button {
   .stat-value {
     font-size: 26px;
   }
-  .stat-meta {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 2px;
-  }
+  .stat-meta { gap: 4px; }
   .panel-heading {
     padding: 17px 16px 13px;
   }
@@ -5177,6 +5190,30 @@ body.cockpit-dark .cockpit-title-block h1 span { color: #38bdf8; }
   font-size: 12px;
   color: var(--ck-muted);
 }
+.cockpit-filter-label {
+  align-self: center;
+  padding: 0 8px;
+  font-size: 12px;
+  color: var(--ck-muted);
+}
+.cockpit-scope {
+  margin: -6px 0 16px;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--ck-muted);
+}
+.stats-load-status {
+  padding: 20px 0;
+  font-size: 14px;
+  color: var(--ck-ink, var(--ink));
+}
+.stats-load-status button { margin-left: 12px; }
+/* Keep filters usable while their results are in flight or failed. */
+#cockpit-view.stats-unavailable :is(.cockpit-stage > section, .cockpit-scope, .cockpit-subtitle),
+#attendance-view.stats-unavailable :is(.att-report-summary-card, .att-report-section, .att-advisor-picker-card,
+  #attendance-scope-hint, #attendance-panel-roster, .attendance-health-grid, .directory-table-wrap, .list-pagination) {
+  display: none;
+}
 
 .cockpit-controls {
   display: flex;
@@ -5289,7 +5326,7 @@ body.cockpit-dark .cockpit-ghost-btn {
   min-width: 0;
 }
 
-/* Row 1: Hero Sparkline + 2x4 KPI Grid */
+/* Row 1: Attendance Summary + 2x4 KPI Grid */
 .cockpit-kpi-band {
   display: grid;
   grid-template-columns: minmax(270px, 1.25fr) repeat(4, minmax(0, 1fr));
@@ -5349,13 +5386,22 @@ body.cockpit-dark .cockpit-delta-pill {
   border-color: rgba(56, 189, 248, 0.32);
   color: #7dd3fc;
 }
-.cockpit-sparkline-wrap {
-  height: 92px;
-  margin-top: 8px;
+.cockpit-days-summary {
+  display: grid;
+  gap: 10px;
+  margin: 18px 0 6px;
+  font-size: 12px;
+  color: var(--ck-muted);
 }
+.cockpit-days-summary > div:not(.cockpit-bar-track) {
+  display: flex;
+  justify-content: space-between;
+}
+.cockpit-days-summary strong { color: var(--ck-ink); }
+.cockpit-days-summary .cockpit-bar-track { width: 100%; }
 
 .cockpit-kpi-card {
-  padding: 14px;
+  padding: 14px 12px;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -5408,6 +5454,7 @@ body.cockpit-dark .cockpit-icon-badge.tone-violet { background: rgba(168, 85, 24
   white-space: nowrap;
 }
 .cockpit-kpi-meta {
+  text-wrap: pretty;
   display: block;
   margin-top: 3px;
   font-size: 11px;
@@ -5949,9 +5996,36 @@ body.cockpit-dark .att-advisor-chip.active {
   .attendance-health-grid { grid-template-columns: 1fr; }
 }
 
+@media (max-width: 520px) {
+  .cockpit-controls {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .cockpit-range-group,
+  .cockpit-select-wrap { grid-column: 1 / -1; }
+  .cockpit-range-btn { flex: 1; }
+  .cockpit-select-wrap select { width: 100%; }
+}
+
 @media (max-width: 760px) {
   body.cockpit-dark .cockpit-stage { padding: 16px 14px 28px; }
   .cockpit-controls { width: 100%; }
+  .cockpit-select-wrap { min-width: 0; max-width: 100%; }
+  .cockpit-select-wrap select { max-width: 100%; }
+  #attendance-view .page-heading > div:first-child { flex: 0 0 auto; width: 100%; }
+  .attendance-tabs-bar { flex-direction: column; align-items: stretch; }
+  .attendance-tabs-bar .calendar-mode-switch {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    flex: none;
+    width: 100%;
+  }
+  .attendance-tabs-bar .calendar-mode-switch .view-toggle {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding-inline: 8px;
+  }
   .att-report-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .attendance-panel,
   .att-report-summary-card,

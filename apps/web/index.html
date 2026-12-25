@@ -9,7 +9,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=1.5.0" />
+    <link rel="stylesheet" href="./styles.css?v=1.5.1" />
   </head>
   <body class="auth-pending">
     <a class="skip-link" href="#main-content">跳至主内容</a>
@@ -68,10 +68,8 @@
 
         <div class="sidebar-nav-scroll">
         <nav class="nav-group">
-          <span class="nav-label">工作台</span>
-          <button class="nav-item" data-view="cockpit" type="button"><span class="nav-icon">◈</span>运行统计</button>
-          <button class="nav-item active" data-view="overview" type="button"><span class="nav-icon">⌂</span>总览</button>
-          <button class="nav-item" data-view="attendance" type="button"><span class="nav-icon">◴</span>考勤统计</button>
+          <span class="nav-label">日常使用</span>
+          <button class="nav-item active" data-view="overview" type="button"><span class="nav-icon">⌂</span>日常工作台</button>
           <button class="nav-item" data-view="calendar" type="button"><span class="nav-icon">◷</span>预约日历</button>
           <button class="nav-item" data-view="my-reservations" type="button"><span class="nav-icon">◉</span>我的预约</button>
           <button class="nav-item" data-view="meeting-rooms" type="button"><span class="nav-icon">▣</span>会议室预约</button>
@@ -82,6 +80,12 @@
           <button class="nav-item" data-view="equipment" type="button"><span class="nav-icon">▦</span>设备台账 <span class="nav-count">0</span></button>
           <button class="nav-item" data-view="maintenance" type="button"><span class="nav-icon">⌁</span>维修与保养 <span class="nav-count warning">0</span></button>
           <button class="nav-item" data-view="records" type="button"><span class="nav-icon">↗</span>采购记录</button>
+        </nav>
+
+        <nav class="nav-group secondary-nav">
+          <span class="nav-label">统计分析</span>
+          <button class="nav-item" data-view="cockpit" type="button"><span class="nav-icon">◈</span>运行统计</button>
+          <button class="nav-item" data-view="attendance" type="button"><span class="nav-icon">◴</span>考勤统计</button>
         </nav>
 
         <nav class="nav-group secondary-nav">
@@ -119,7 +123,7 @@
       <main class="main-content" id="main-content" tabindex="-1">
         <header class="topbar">
           <button class="mobile-menu icon-button" aria-label="打开导航" type="button">☰</button>
-          <div class="breadcrumb"><span>工作台</span><span>/</span><strong id="breadcrumb-current">总览</strong></div>
+          <div class="breadcrumb"><span id="breadcrumb-group">日常使用</span><span>/</span><strong id="breadcrumb-current">日常工作台</strong></div>
           <div class="topbar-actions">
             <div class="theme-mode-switch" role="group" aria-label="全局色调切换">
               <button class="theme-mode-btn active" data-cockpit-theme="light" aria-pressed="true" type="button" title="切换为默认浅色风格">浅色</button>
@@ -139,16 +143,17 @@
                 <div class="cockpit-title-block">
                   <p class="cockpit-kicker">LAB STATISTICS</p>
                   <h1>实验室运行统计 <span>✦</span></h1>
-                  <p class="cockpit-subtitle" id="cockpit-meta-subtitle">汇总人员考勤、仪器设备、空间预约与维保采购情况。</p>
+                  <p class="cockpit-subtitle" id="cockpit-meta-subtitle">按最新门禁日期回溯考勤，按实验室查看设备和经费。</p>
                 </div>
                 <div class="cockpit-controls">
-                  <div class="cockpit-range-group" role="group" aria-label="统计周期">
+                  <div class="cockpit-range-group" role="group" aria-label="考勤周期">
+                    <span class="cockpit-filter-label">考勤</span>
                     <button class="cockpit-range-btn" data-cockpit-range="7d" aria-pressed="false" type="button">近 7 天</button>
                     <button class="cockpit-range-btn active" data-cockpit-range="30d" aria-pressed="true" type="button">近 30 天</button>
                     <button class="cockpit-range-btn" data-cockpit-range="all" aria-pressed="false" type="button">全部</button>
                   </div>
                   <label class="cockpit-select-wrap">
-                    <select id="cockpit-lab-filter" aria-label="按实验室空间筛选">
+                    <select id="cockpit-lab-filter" aria-label="按实验室筛选设备、设备预约、维保与采购">
                       <option value="">全部实验室</option>
                     </select>
                   </label>
@@ -157,6 +162,8 @@
                 </div>
               </header>
 
+              <p class="cockpit-scope" id="cockpit-scope"></p>
+              <div class="stats-load-status no-print" role="status" hidden><span></span> <button class="text-button" type="button" hidden>重试</button></div>
               <section class="cockpit-kpi-band" aria-label="核心统计指标">
                 <article class="cockpit-card cockpit-hero-card">
                   <div class="cockpit-hero-head">
@@ -169,7 +176,11 @@
                     </div>
                     <button class="cockpit-link-pill" id="cockpit-jump-attendance" type="button">考勤报告 →</button>
                   </div>
-                  <div class="cockpit-sparkline-wrap" id="cockpit-sparkline-chart" aria-label="每日到岗人数趋势"></div>
+                  <div class="cockpit-days-summary" id="cockpit-days-summary">
+                    <div><span>有到岗记录</span><strong id="cockpit-active-days"></strong></div>
+                    <div class="cockpit-bar-track" aria-hidden="true"><div class="cockpit-bar-fill" id="cockpit-days-fill"></div></div>
+                    <div><span>单日到岗峰值</span><strong id="cockpit-peak-count"></strong></div>
+                  </div>
                 </article>
 
                 <article class="cockpit-card cockpit-kpi-card">
@@ -211,16 +222,16 @@
                 <article class="cockpit-card cockpit-kpi-card">
                   <span class="cockpit-icon-badge tone-blue" aria-hidden="true">▦</span>
                   <div class="cockpit-kpi-body">
-                    <span class="cockpit-card-label">仪器设备完好</span>
+                    <span class="cockpit-card-label">当前可用设备</span>
                     <strong class="cockpit-kpi-value" id="cockpit-kpi-equipment">0 / 0</strong>
-                    <small class="cockpit-kpi-meta" id="cockpit-kpi-equipment-meta">完好率 100%</small>
+                    <small class="cockpit-kpi-meta" id="cockpit-kpi-equipment-meta">尚未登记设备</small>
                   </div>
                 </article>
 
                 <article class="cockpit-card cockpit-kpi-card">
                   <span class="cockpit-icon-badge tone-teal" aria-hidden="true">◷</span>
                   <div class="cockpit-kpi-body">
-                    <span class="cockpit-card-label">共享预约时长</span>
+                    <span class="cockpit-card-label">累计预约时长</span>
                     <strong class="cockpit-kpi-value" id="cockpit-kpi-hours">0h</strong>
                     <small class="cockpit-kpi-meta" id="cockpit-kpi-hours-meta">设备 0 · 会议室 0</small>
                   </div>
@@ -238,7 +249,7 @@
                 <article class="cockpit-card cockpit-kpi-card">
                   <span class="cockpit-icon-badge tone-violet" aria-hidden="true">↗</span>
                   <div class="cockpit-kpi-body">
-                    <span class="cockpit-card-label">已验收采购投入</span>
+                    <span class="cockpit-card-label">累计验收金额</span>
                     <strong class="cockpit-kpi-value" id="cockpit-kpi-procurement">¥0</strong>
                     <small class="cockpit-kpi-meta" id="cockpit-kpi-procurement-meta">已验收 0 笔 · 待验收 0 笔</small>
                   </div>
@@ -263,7 +274,7 @@
                   <header class="cockpit-panel-head">
                     <div>
                       <h2>各导师课题组到岗对比</h2>
-                      <p id="cockpit-band-subtitle">按导师汇总累计到岗人天与名单到岗覆盖率</p>
+                      <p id="cockpit-band-subtitle">联合指导学生分别计入各导师组，全室仅计一次</p>
                     </div>
                     <div class="cockpit-legend">
                       <span><i class="legend-dot blue"></i>累计人天</span>
@@ -277,14 +288,14 @@
                   <header class="cockpit-panel-head">
                     <div>
                       <h2>各实验室设备与预约</h2>
-                      <p>点击任意实验室可按空间联动查看</p>
+                      <p>点击一行筛选设备及关联业务，再次点击取消</p>
                     </div>
                     <button class="cockpit-link-pill" id="cockpit-jump-equipment" type="button">设备台账 →</button>
                   </header>
                   <div class="cockpit-table-wrap">
                     <table class="cockpit-table">
                       <thead>
-                        <tr><th>序号</th><th>实验室空间</th><th>设备可用</th><th>预约</th><th>状态</th></tr>
+                        <tr><th>序号</th><th>实验室空间</th><th>设备可用</th><th>累计预约</th><th>状态</th></tr>
                       </thead>
                       <tbody id="cockpit-lab-matrix"></tbody>
                     </table>
@@ -296,8 +307,8 @@
                 <article class="cockpit-card cockpit-structure-card">
                   <header class="cockpit-panel-head">
                     <div>
-                      <h2>学生到岗情况一览</h2>
-                      <p>按自然日去重统计，零打卡学生以橙色提示</p>
+                      <h2>学生到岗摘要</h2>
+                      <p>完整名单与逐日明细见考勤报告</p>
                     </div>
                     <span class="cockpit-subtle-badge" id="cockpit-dedupe-badge">同日多次仅计 1 天</span>
                   </header>
@@ -356,6 +367,7 @@
               <span class="attendance-range-hint" id="attendance-scope-hint">当前视图：管理总表（全实验室）</span>
             </div>
 
+            <div class="stats-load-status no-print" role="status" hidden><span></span> <button class="text-button" type="button" hidden>重试</button></div>
             <div class="attendance-tab-panel" id="attendance-panel-report" role="tabpanel">
               <article class="panel att-advisor-picker-card no-print" id="att-advisor-picker-card" hidden>
                 <div class="att-advisor-picker-head">
@@ -434,7 +446,7 @@
                 <div class="panel-heading">
                   <div>
                     <h2>学生与导师考勤名单</h2>
-                    <p>将学生与导师绑定后，导师登录自己的平台账号打开「考勤统计」，系统会自动展示该导师名下学生的分表。</p>
+                    <p>绑定后，导师切换到「导师分表」时默认选中本人。所有登录成员均可切换分表。</p>
                   </div>
                   <div class="page-heading-actions">
                     <button class="secondary-button" id="roster-tab-import" type="button">↑ 批量导入名单</button>
@@ -506,38 +518,38 @@
             <div>
               <p class="kicker">WEDNESDAY · 23 JULY 2026</p>
               <h1 id="page-title">欢迎回来 <span>✦</span></h1>
-              <p class="subtitle">这里是实验室设备共享工作台。</p>
+              <p class="subtitle">查看今天的安排，选择设备或会议室发起预约。</p>
             </div>
             <button class="primary-button" id="open-reservation" type="button"><span>＋</span> 新建预约</button>
           </section>
 
-          <section class="stats-grid" aria-label="设备概况">
-            <article class="stat-card stat-card-orange">
-              <div class="stat-top"><span class="stat-label">设备总数</span><span class="stat-icon">▦</span></div>
-              <div class="stat-value">00</div>
-              <div class="stat-meta"><span id="equipment-total-note">尚未录入设备</span></div>
-            </article>
-            <article class="stat-card">
-              <div class="stat-top"><span class="stat-label">当前可用</span><span class="stat-icon green-icon">✓</span></div>
-              <div class="stat-value">00</div>
-              <div class="stat-meta"><span id="equipment-available-note">尚未录入设备</span></div>
-            </article>
-            <article class="stat-card">
-              <div class="stat-top"><span class="stat-label">今日预约</span><span class="stat-icon blue-icon">◷</span></div>
-              <div class="stat-value">00</div>
-              <div class="stat-meta"><span id="today-reservation-note">今天暂无预约</span></div>
-            </article>
-            <article class="stat-card">
-              <div class="stat-top"><span class="stat-label">维修保养</span><span class="stat-icon red-icon">⌁</span></div>
-              <div class="stat-value">00</div>
-              <div class="stat-meta"><span id="maintenance-equipment-note">暂无待处理事项</span></div>
-            </article>
+          <section class="stats-grid" aria-label="今日安排与常用操作">
+            <button class="stat-card stat-card-orange" type="button" data-workbench-view="my-reservations">
+              <span class="stat-top"><span class="stat-label">我的今日安排</span><span class="stat-icon" aria-hidden="true">◉</span></span>
+              <span class="stat-value" id="today-mine">—</span>
+              <span class="stat-meta"><span id="today-mine-note">打开我的预约</span><span aria-hidden="true">→</span></span>
+            </button>
+            <button class="stat-card" type="button" data-workbench-view="calendar">
+              <span class="stat-top"><span class="stat-label">今日设备预约</span><span class="stat-icon green-icon" aria-hidden="true">◷</span></span>
+              <span class="stat-value" id="today-equipment">00</span>
+              <span class="stat-meta"><span id="today-equipment-note">查看预约日历</span><span aria-hidden="true">→</span></span>
+            </button>
+            <button class="stat-card" type="button" data-workbench-view="meeting-rooms">
+              <span class="stat-top"><span class="stat-label">今日会议室预约</span><span class="stat-icon blue-icon" aria-hidden="true">▣</span></span>
+              <span class="stat-value" id="today-rooms">00</span>
+              <span class="stat-meta"><span id="today-rooms-note">查看会议室</span><span aria-hidden="true">→</span></span>
+            </button>
+            <button class="stat-card" type="button" data-workbench-view="maintenance">
+              <span class="stat-top"><span class="stat-label">待处理维保</span><span class="stat-icon red-icon" aria-hidden="true">⌁</span></span>
+              <span class="stat-value" id="today-maintenance">00</span>
+              <span class="stat-meta"><span id="today-maintenance-note">查看工单</span><span aria-hidden="true">→</span></span>
+            </button>
           </section>
 
           <section class="dashboard-grid">
             <article class="panel equipment-panel" id="equipment-section">
               <div class="panel-heading">
-                <div><h2>设备总览</h2><p>快速查看实验室设备状态</p></div>
+                <div><h2>快速预约设备</h2><p>先选设备，具体空闲时段请查看预约日历</p></div>
                 <button class="text-button" id="view-all-equipment" type="button">查看全部 <span>→</span></button>
               </div>
               <div class="table-tools">
@@ -856,9 +868,9 @@
               <h3>设备台账</h3>
               <p class="guide-lead">台账集中展示设备名称、资产编号、性能指标、所在实验室、保管人和共享状态。</p>
               <h4>查询和查看详情</h4>
-              <ul><li>使用顶部搜索框输入设备名称、资产编号、性能指标、实验室或保管人。</li><li>点击每行右侧的更多按钮打开设备详情，可编辑基本信息、修改状态或继续发起预约。</li><li>总览页可按全部、可用和维修中快速筛选；预约占用请查看预约日历。</li></ul>
+              <ul><li>使用顶部搜索框输入设备名称、资产编号、性能指标、实验室或保管人。</li><li>点击每行右侧的更多按钮打开设备详情，可编辑基本信息、修改状态或继续发起预约。</li><li>日常工作台页可按全部、可用和维修中快速筛选；预约占用请查看预约日历。</li></ul>
               <h4>新增设备</h4>
-              <ol><li>点击“新增设备”。</li><li>填写名称、资产编号、性能指标、所在实验室、保管人和初始状态。</li><li>保存后检查台账和总览统计是否更新。</li></ol>
+              <ol><li>点击“新增设备”。</li><li>填写名称、资产编号、性能指标、所在实验室、保管人和初始状态。</li><li>保存后检查台账和工作台设备列表是否更新。</li></ol>
               <div class="guide-note"><strong>状态管理</strong><p>设备详情支持切换可用、维修中、已停用和已报废；预约不是设备状态，具体占用时段以预约日历为准。</p></div>
             </section>
 
@@ -866,12 +878,12 @@
               <p class="guide-eyebrow">RESERVATION</p>
               <h3>设备与会议室预约</h3>
               <ol class="guide-steps compact">
-                <li><span>1</span><div><strong>发起预约</strong><p>从总览、预约日历、会议室预约页或设备详情点击预约按钮。</p></div></li>
+                <li><span>1</span><div><strong>发起预约</strong><p>从日常工作台、预约日历、会议室预约页或设备详情点击预约按钮。</p></div></li>
                 <li><span>2</span><div><strong>选择资源</strong><p>在统一弹窗选择设备或会议室，再填写日期、开始时间、结束时间、人数与用途。</p></div></li>
                 <li><span>3</span><div><strong>处理冲突</strong><p>同一设备或会议室的时段不能重叠；会议室人数需符合预约要求。</p></div></li>
                 <li><span>4</span><div><strong>核对结果</strong><p>全局概览汇总每日预约，单项资源日历用于检查某台设备或会议室的完整排期。</p></div></li>
               </ol>
-              <div class="guide-note"><strong>预约已生效</strong><p>提交成功后预约立即生效。预约开始前，你可在总览的今日安排中取消自己的预约；开发者账号可在调试时取消任意尚未开始的预约。</p></div>
+              <div class="guide-note"><strong>预约已生效</strong><p>提交成功后预约立即生效。预约开始前，你可在日常工作台的今日安排中取消自己的预约；开发者账号可在调试时取消任意尚未开始的预约。</p></div>
               <h4>日历说明</h4>
               <ul><li>彩色区块表示设备和会议室预约时段，维修中的设备显示暂停预约。</li><li>使用上一周、下一周和今天按钮切换周范围；月视图用于浏览整月占用，单项资源视图用于核对完整排期。</li></ul>
             </section>
@@ -1006,8 +1018,8 @@
       </section>
     </div>
     <div class="toast" id="toast" role="status"><span class="toast-check">✓</span><span id="toast-message"></span></div>
-    <script src="./tutorial-api.js?v=1.5.0"></script>
-    <script src="./tutorial.js?v=1.5.0"></script>
-    <script src="./app.js?v=1.5.0"></script>
+    <script src="./tutorial-api.js?v=1.5.1"></script>
+    <script src="./tutorial.js?v=1.5.1"></script>
+    <script src="./app.js?v=1.5.1"></script>
   </body>
 </html>

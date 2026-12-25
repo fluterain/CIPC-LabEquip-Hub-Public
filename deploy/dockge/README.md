@@ -275,7 +275,7 @@ sudo docker compose exec -T api node scripts/operations-check.mjs --api http://1
 sudo docker compose exec -T api node scripts/restore-drill.mjs --backup /backups/实际备份文件名.sqlite
 ```
 
-将来换机也可以再次使用 `db-transfer.py export` 导出当时的整库 ZIP。Dockge 管理栈的生命周期；更新前备份数据库并保留本站的 `.env` 与独立数据目录。此部署关闭了依赖宿主机 systemd 的网页一键升级。
+将来换机也可以再次使用 `db-transfer.py export` 导出当时的整库 ZIP。Dockge 管理栈的生命周期；更新前务必在短维护窗口内先完成本次 SQLite 一致性备份并保留本站的 `.env`、`compose.yaml`、`nginx.conf.template` 与独立数据目录。日常小版本代码升级可使用 `scripts/upgrade-dockge.sh`（详见 `docs/TEACHER_UPGRADE_GUIDE_v1.5.1.md`），脚本仅替换 `./runtime` 并在失败时自动回滚并核验旧版，绝不会用旧备份自动覆盖现行生产库；如遇“自动恢复失败”或断电中断，请先保留 `.upgrade-dockge-state` 和现行 `/var/lib/cipc-labequip-dockge/data/` 目录再按手册处理。此部署关闭了依赖宿主机 systemd 的网页一键升级。
 
 ## 7. 遇到问题时
 

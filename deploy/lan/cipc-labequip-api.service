@@ -16,7 +16,7 @@ Environment=TRUST_PROXY=true
 Environment=COOKIE_SECURE=false
 Environment=BACKUP_DIR=/var/lib/cipc-labequip/backups
 Environment=BACKUP_RETENTION=14
-Environment=APP_VERSION=1.5.0
+Environment=APP_VERSION=1.5.1
 Environment=UPDATE_ENABLED=true
 Environment=UPDATE_REPOSITORY=fluterain/CIPC-LabEquip-Hub-Public
 Environment=UPDATE_REQUEST_FILE=/var/lib/cipc-labequip/data/upgrade/request.json

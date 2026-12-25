@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createDatabase } from "../apps/api/lib/database.mjs";
@@ -117,8 +117,19 @@ export function runImportAttendanceRosterCli(argv = process.argv.slice(2)) {
   }
 }
 
-const isDirectMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isDirectMain) {
+function isDirectMainModule(argvPath = process.argv[1], moduleUrl = import.meta.url) {
+  if (!argvPath) return false;
+  const target = fileURLToPath(moduleUrl);
+  const resolved = path.resolve(argvPath);
+  if (resolved === target) return true;
+  try {
+    return realpathSync(resolved) === realpathSync(target);
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectMainModule()) {
   try {
     const outcome = runImportAttendanceRosterCli();
     process.exitCode = outcome.exitCode;

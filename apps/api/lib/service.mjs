@@ -185,10 +185,11 @@ function mapUser(row) {
 }
 
 function splitAdvisorNames(value) {
-  return String(value || "")
+  const names = String(value || "")
     .split(/[/／、,，;；]+/)
     .map((part) => part.trim())
     .filter(Boolean);
+  return [...new Set(names)];
 }
 
 function rosterMatchesAdvisor(item, advisorNameOrId, actorId = null) {
@@ -390,14 +391,14 @@ function mapAttendanceRoster(row) {
   };
 }
 
-function enumerateDateRange(dateFrom, dateTo, maxDays = 186) {
+function enumerateDateRange(dateFrom, dateTo) {
   if (!dateFrom || !dateTo || dateFrom > dateTo) return [];
   const start = new Date(`${dateFrom}T12:00:00Z`);
   const end = new Date(`${dateTo}T12:00:00Z`);
   if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime())) return [];
   const days = [];
   const cursor = new Date(start);
-  while (cursor <= end && days.length < maxDays) {
+  while (cursor <= end) {
     days.push(cursor.toISOString().slice(0, 10));
     cursor.setUTCDate(cursor.getUTCDate() + 1);
   }
@@ -1833,7 +1834,7 @@ export function createService(database) {
         .slice(0, 8);
 
       const authDenominator = rawPassRows.length + cardPassRows.length + authFailRows.length;
-      const passRate = authDenominator ? Number((((rawPassRows.length + cardPassRows.length) / authDenominator) * 100).toFixed(1)) : 100;
+      const passRate = authDenominator ? Number((((rawPassRows.length + cardPassRows.length) / authDenominator) * 100).toFixed(1)) : null;
       const uniquePeople = personSummary.length;
       const avgDaysPerPerson = uniquePeople
         ? Number((personSummary.reduce((sum, item) => sum + item.activeDays, 0) / uniquePeople).toFixed(1))
@@ -2103,7 +2104,7 @@ export function createService(database) {
       });
     },
 
-    getAttendanceReport(filters = {}, actor = null) {
+    getAttendanceReport(filters = {}, actor = null, { includeMatrix = true } = {}) {
       const bounds = database.prepare("SELECT MIN(event_date) AS min_date, MAX(event_date) AS max_date FROM attendance_events").get();
       const latestDate = bounds?.max_date || todayInShanghai();
       let dateFrom = optionalDate(filters.dateFrom, "开始日期");
@@ -2259,10 +2260,18 @@ export function createService(database) {
       const personDays = students.reduce((sum, s) => sum + s.daysCount, 0);
       const presentRate = rosterCount ? Number(((presentCount / rosterCount) * 100).toFixed(1)) : 0;
 
-      // Build monthly matrix grouped by YYYY-MM
-      const allDays = enumerateDateRange(dateFrom, dateTo);
+      // Count the entire interval even when a dense day-by-student grid would be too large.
+      const totalCalendarDays = (Date.parse(dateTo) - Date.parse(dateFrom)) / 86400000 + 1;
+      const dailyTrendAvailable = totalCalendarDays <= 3660;
+      const allDays = dailyTrendAvailable ? enumerateDateRange(dateFrom, dateTo) : [];
+      const matrixAvailable = allDays.length > 0 && totalCalendarDays * rosterCount <= 1_000_000;
+      const countsByDate = new Map();
+      for (const student of students) {
+        for (const day of student.dates) countsByDate.set(day, (countsByDate.get(day) || 0) + 1);
+      }
+      const dailyPersonDays = allDays.map((date) => ({ date, count: countsByDate.get(date) || 0 }));
       const monthGroupsMap = new Map();
-      for (const d of allDays) {
+      for (const d of includeMatrix && matrixAvailable ? allDays : []) {
         const key = d.slice(0, 7);
         if (!monthGroupsMap.has(key)) monthGroupsMap.set(key, []);
         monthGroupsMap.get(key).push(d);
@@ -2293,14 +2302,6 @@ export function createService(database) {
           dailyTotals,
           grandTotal
         };
-      });
-
-      const dailyPersonDays = allDays.map((date) => {
-        let count = 0;
-        for (const student of students) {
-          if (student.dates.includes(date)) count += 1;
-        }
-        return { date, count };
       });
 
       // Advisor breakdown across scoped students (co-advised "A/B" credits each advisor in overall view)
@@ -2383,7 +2384,9 @@ export function createService(database) {
         range: {
           dateFrom,
           dateTo,
-          totalCalendarDays: allDays.length,
+          totalCalendarDays,
+          matrixAvailable,
+          dailyTrendAvailable,
           datasetMinDate: bounds?.min_date || "",
           datasetMaxDate: bounds?.max_date || "",
           availableMonths
@@ -2411,7 +2414,7 @@ export function createService(database) {
       const dateTo = anchorDate;
 
       const attendance = this.getAttendanceSummary({ dateFrom: range === "all" ? "" : dateFrom, dateTo: range === "all" ? "" : dateTo, dedupe, excludeTest });
-      const report = this.getAttendanceReport({ dateFrom, dateTo }, actor);
+      const report = this.getAttendanceReport({ dateFrom, dateTo }, actor, { includeMatrix: false });
       const labs = database.prepare("SELECT * FROM laboratories ORDER BY sort_order, name").all().map(mapLaboratory);
       const selectedLab = laboratoryId ? labs.find((item) => item.id === laboratoryId) || null : null;
 
@@ -2424,7 +2427,8 @@ export function createService(database) {
       const scopedReservations = allReservations.filter((item) => item.status !== "cancelled" && (!selectedLab || scopedEquipmentIds.has(item.equipmentId)));
       const reservationHours = Number(scopedReservations.reduce((sum, item) => sum + durationHours(item.startAt, item.endAt), 0).toFixed(1));
 
-      const allRoomReservations = database.prepare(`${roomReservationSelect} ORDER BY r.start_at`).all().map((row) => mapRoomReservation(row, now));
+      // Shared meeting rooms have no laboratory relationship.
+      const allRoomReservations = selectedLab ? [] : database.prepare(`${roomReservationSelect} ORDER BY r.start_at`).all().map((row) => mapRoomReservation(row, now));
       const activeRoomReservations = allRoomReservations.filter((item) => item.status !== "cancelled");
       const roomReservationHours = Number(activeRoomReservations.reduce((sum, item) => sum + durationHours(item.startAt, item.endAt), 0).toFixed(1));
 
@@ -2454,7 +2458,7 @@ export function createService(database) {
       const equipmentMaintenance = scopedEquipment.filter((item) => item.status === "maintenance").length;
       const equipmentDisabled = scopedEquipment.filter((item) => item.status === "disabled").length;
       const equipmentRetired = scopedEquipment.filter((item) => item.status === "retired").length;
-      const availabilityRate = scopedEquipment.length ? Number(((equipmentAvailable / scopedEquipment.length) * 100).toFixed(1)) : 100;
+      const availabilityRate = scopedEquipment.length ? Number(((equipmentAvailable / scopedEquipment.length) * 100).toFixed(1)) : null;
 
       const labMatrix = labs.filter((lab) => lab.active).map((lab) => {
         const labEq = allEquipment.filter((item) => item.lab === lab.name);
@@ -2476,15 +2480,17 @@ export function createService(database) {
 
       const activeRoomsCount = database.prepare("SELECT COUNT(*) AS count FROM meeting_rooms WHERE is_active = 1").get().count;
 
+      const hasAuthAttempts = attendance.totals.rawPassEvents + attendance.totals.cardPassEvents + attendance.totals.authFailEvents > 0;
+      const hasRosterOrPeople = report.summary.rosterCount > 0;
       const monitorIndicators = [
-        { module: "人员考勤", name: "名单到岗覆盖率", value: `${report.summary.presentRate}`, unit: "%", status: report.summary.zeroCount === 0 ? "normal" : "attention", note: `有到岗 ${report.summary.presentCount} 人 · 零打卡 ${report.summary.zeroCount} 人` },
+        { module: "人员考勤", name: "名单到岗覆盖率", value: hasRosterOrPeople ? `${report.summary.presentRate}` : "—", unit: hasRosterOrPeople ? "%" : "", status: !hasRosterOrPeople ? "empty" : report.summary.zeroCount === 0 ? "normal" : "attention", note: hasRosterOrPeople ? `有到岗 ${report.summary.presentCount} 人 · 零打卡 ${report.summary.zeroCount} 人` : "尚未维护学生名单" },
         { module: "人员考勤", name: "累计到岗人天", value: `${report.summary.personDays}`, unit: "人天", status: report.summary.personDays > 0 ? "normal" : "attention", note: `${report.reportTitle} · 统计 ${report.range.totalCalendarDays} 天` },
-        { module: "门禁运行", name: "人脸与门禁卡通过率", value: `${attendance.totals.passRate}`, unit: "%", status: attendance.totals.passRate >= 85 ? "normal" : "attention", note: `失败 ${attendance.totals.authFailEvents} 次 · 终端告警 ${attendance.totals.deviceAlertEvents} 次` },
-        { module: "仪器设备", name: "仪器设备完好可用率", value: `${availabilityRate}`, unit: "%", status: equipmentMaintenance === 0 ? "normal" : "attention", note: `可用 ${equipmentAvailable} 台 · 共 ${scopedEquipment.length} 台` },
-        { module: "共享预约", name: "设备与会议室预约时长", value: `${Number((reservationHours + roomReservationHours).toFixed(1))}`, unit: "小时", status: "normal", note: `设备 ${scopedReservations.length} 次 · 会议室 ${activeRoomReservations.length} 次` },
+        { module: "门禁运行", name: "人脸与门禁卡通过率", value: hasAuthAttempts ? `${attendance.totals.passRate}` : "—", unit: hasAuthAttempts ? "%" : "", status: !hasAuthAttempts ? "empty" : attendance.totals.passRate >= 85 ? "normal" : "attention", note: `失败 ${attendance.totals.authFailEvents} 次 · 终端告警 ${attendance.totals.deviceAlertEvents} 次` },
+        { module: "仪器设备", name: "设备当前可用率", value: scopedEquipment.length ? `${availabilityRate}` : "—", unit: scopedEquipment.length ? "%" : "", status: !scopedEquipment.length ? "empty" : equipmentMaintenance === 0 ? "normal" : "attention", note: `可用 ${equipmentAvailable} 台 · 共 ${scopedEquipment.length} 台` },
+        { module: "共享预约", name: selectedLab ? "设备累计预约时长" : "设备与会议室累计预约时长", value: `${Number((reservationHours + roomReservationHours).toFixed(1))}`, unit: "小时", status: "normal", note: selectedLab ? `设备 ${scopedReservations.length} 次 · 不含会议室` : `设备 ${scopedReservations.length} 次 · 会议室 ${activeRoomReservations.length} 次` },
         { module: "维修保养", name: "在修工单与维保支出", value: `${activeMaintenance.length}`, unit: "项", status: activeMaintenance.length === 0 ? "normal" : "attention", note: `累计维保费用 ¥${maintenanceCost.toLocaleString("zh-CN")}` },
         { module: "采购记录", name: "已验收采购总额", value: `¥${procurementAcceptedTotal.toLocaleString("zh-CN")}`, unit: "元", status: procurementPendingCount === 0 ? "normal" : "attention", note: `已验收 ${procurementAcceptedCount} 笔 · 待验收 ${procurementPendingCount} 笔` },
-        { module: "空间资源", name: "开放实验室与会议室", value: `${labMatrix.length} 间实验室 · ${activeRoomsCount} 间会议室`, unit: "", status: "normal", note: `未匹配门禁人员 ${report.unmatchedPeople.length} 名` }
+        { module: "空间资源", name: "全平台开放空间", value: `${labMatrix.length} 间实验室 · ${activeRoomsCount} 间会议室`, unit: "", status: "normal", note: `未匹配门禁人员 ${report.unmatchedPeople.length} 名` }
       ];
 
       const topStudents = report.students.length <= 12
@@ -2500,12 +2506,14 @@ export function createService(database) {
           dateFrom: report.range.dateFrom,
           dateTo: report.range.dateTo,
           totalCalendarDays: report.range.totalCalendarDays,
+          dailyTrendAvailable: report.range.dailyTrendAvailable,
           datasetMinDate: attendance.range.datasetMinDate,
           datasetMaxDate: attendance.range.datasetMaxDate,
           latestImportAt: attendance.range.latestImportAt,
           generatedAt: new Date().toISOString(),
           laboratoryId: selectedLab?.id || "",
           laboratoryName: selectedLab?.name || "全部实验室",
+          hasAuthAttempts,
           hasAttendanceData: attendance.totals.rawEvents > 0
         },
         attendance: {
@@ -2516,12 +2524,12 @@ export function createService(database) {
           rosterSummary: report.summary,
           advisorBreakdown: report.advisorBreakdown,
           dailyPersonDays: report.dailyPersonDays,
-          topStudents,
+          topStudents: topStudents.map(({ studentName, studentNo, advisorName, degreeLevel, daysCount }) => ({ studentName, studentNo, advisorName, degreeLevel, daysCount })),
           unmatchedCount: report.unmatchedPeople.length,
           totals: attendance.totals,
           dailyTrend: attendance.dailyTrend,
           timeBands: attendance.timeBands,
-          deviceHealth: attendance.deviceHealth
+          deviceHealth: { alertBreakdown: attendance.deviceHealth.alertBreakdown }
         },
         equipment: {
           total: scopedEquipment.length,
