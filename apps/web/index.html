@@ -9,7 +9,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=1.5.1" />
+    <link rel="stylesheet" href="./styles.css?v=1.5.2" />
   </head>
   <body class="auth-pending">
     <a class="skip-link" href="#main-content">跳至主内容</a>
@@ -837,20 +837,21 @@
           <div>
             <p class="kicker">LABORATORY RESOURCE HUB</p>
             <h2 id="guide-title">使用指南</h2>
-            <p>设备查询、预约与数据管理说明</p>
+            <p>设备查询、预约、统计与考勤管理说明</p>
           </div>
           <button class="icon-button close-guide-modal" aria-label="关闭使用指南" type="button">×</button>
         </header>
         <div class="guide-layout">
           <nav class="guide-nav" aria-label="使用指南目录" role="tablist">
             <button class="guide-tab active" id="guide-tab-practice" data-guide-section="practice" role="tab" aria-selected="true" aria-controls="guide-panel-practice" type="button"><span>01</span>边做边学</button>
-            <button class="guide-tab" id="guide-tab-start" data-guide-section="start" role="tab" aria-selected="false" tabindex="-1" aria-controls="guide-panel-start" type="button"><span>01</span><b id="guide-role-tab-label">开发者指南</b></button>
-            <button class="guide-tab" id="guide-tab-equipment" data-guide-section="equipment" role="tab" aria-selected="false" aria-controls="guide-panel-equipment" tabindex="-1" type="button"><span>02</span>设备台账</button>
-            <button class="guide-tab" id="guide-tab-reservation" data-guide-section="reservation" role="tab" aria-selected="false" aria-controls="guide-panel-reservation" tabindex="-1" type="button"><span>03</span>资源预约</button>
-            <button class="guide-tab" id="guide-tab-records" data-guide-section="records" role="tab" aria-selected="false" aria-controls="guide-panel-records" tabindex="-1" type="button"><span>04</span>维修与记录</button>
-            <button class="guide-tab" id="guide-tab-access" data-guide-section="access" role="tab" aria-selected="false" aria-controls="guide-panel-access" tabindex="-1" type="button"><span>05</span>数据与权限</button>
-            <button class="guide-tab guide-developer-only" id="guide-tab-upgrade" data-guide-section="upgrade" role="tab" aria-selected="false" aria-controls="guide-panel-upgrade" tabindex="-1" type="button"><span>06</span>系统升级</button>
-            <button class="guide-tab" id="guide-tab-faq" data-guide-section="faq" role="tab" aria-selected="false" aria-controls="guide-panel-faq" tabindex="-1" type="button"><span>07</span>常见问题</button>
+            <button class="guide-tab" id="guide-tab-start" data-guide-section="start" role="tab" aria-selected="false" tabindex="-1" aria-controls="guide-panel-start" type="button"><span>02</span><b id="guide-role-tab-label">开发者指南</b></button>
+            <button class="guide-tab" id="guide-tab-equipment" data-guide-section="equipment" role="tab" aria-selected="false" aria-controls="guide-panel-equipment" tabindex="-1" type="button"><span>03</span>设备台账</button>
+            <button class="guide-tab" id="guide-tab-reservation" data-guide-section="reservation" role="tab" aria-selected="false" aria-controls="guide-panel-reservation" tabindex="-1" type="button"><span>04</span>资源预约</button>
+            <button class="guide-tab" id="guide-tab-records" data-guide-section="records" role="tab" aria-selected="false" aria-controls="guide-panel-records" tabindex="-1" type="button"><span>05</span>维修与记录</button>
+            <button class="guide-tab" id="guide-tab-statistics" data-guide-section="statistics" role="tab" aria-selected="false" aria-controls="guide-panel-statistics" tabindex="-1" type="button"><span>06</span>统计与考勤</button>
+            <button class="guide-tab" id="guide-tab-access" data-guide-section="access" role="tab" aria-selected="false" aria-controls="guide-panel-access" tabindex="-1" type="button"><span>07</span>数据与权限</button>
+            <button class="guide-tab guide-developer-only" id="guide-tab-upgrade" data-guide-section="upgrade" role="tab" aria-selected="false" aria-controls="guide-panel-upgrade" tabindex="-1" type="button"><span>08</span>系统升级</button>
+            <button class="guide-tab" id="guide-tab-faq" data-guide-section="faq" role="tab" aria-selected="false" aria-controls="guide-panel-faq" tabindex="-1" type="button"><span>09</span>常见问题</button>
           </nav>
 
           <div class="guide-content">
@@ -893,11 +894,34 @@
               <h3 id="guide-records-heading">维修、保养与采购记录</h3>
               <p class="guide-lead" id="guide-records-lead">所有成员都可查询并新增维修、保养和采购记录，保存后会立即同步到业务列表。</p>
               <div class="guide-definition-list">
-                <div><strong>维修与保养</strong><p>选择设备、记录类型、状态、日期、费用和处理说明；处理完成后可作为设备维护依据。</p><span>当前：可新增、可查询</span></div>
-                <div><strong>采购记录</strong><p>关联设备并记录供应商、金额、采购日期、验收状态和备注；页面自动汇总已录入金额。</p><span>当前：可新增、可查询</span></div>
-                <div class="guide-admin-only"><strong>导入与导出</strong><p>批量写入和文件导出尚待实现。</p><span>当前：后续功能</span></div>
+                <div><strong>维修与保养</strong><p>选择设备、记录类型、状态、日期、费用和处理说明；待处理或处理中的记录会自动将设备置为维修中，全部完成后自动恢复可用。</p><span>当前：可新增、可更新</span></div>
+                <div><strong>采购记录</strong><p>关联设备并记录供应商、金额、采购日期、验收状态和备注；页面顶部仅汇总已验收金额。</p><span>当前：可新增、可更新</span></div>
+                <div><strong>数据导入与导出</strong><p>设备台账、操作审计、考勤总表/导师分表及原始门禁日志均支持 CSV 导出；考勤页面支持打印/存为 A4 PDF，并可直接上传 .xlsx/.csv 批量导入学生名单与海康门禁表。</p><span>当前：已上线</span></div>
               </div>
-              <div class="guide-note"><strong>录入建议</strong><p>每次处理或验收完成后及时补全日期、费用和说明；附件、批量导入和导出将作为后续迭代功能。</p></div>
+              <div class="guide-note"><strong>录入建议</strong><p>每次处理或验收完成后及时补全日期、费用和说明，便于实验室运行统计和后续追溯。</p></div>
+            </section>
+
+            <section class="guide-panel" id="guide-panel-statistics" data-guide-panel="statistics" role="tabpanel" aria-labelledby="guide-tab-statistics" hidden>
+              <p class="guide-eyebrow">STATISTICS & ATTENDANCE</p>
+              <h3>运行统计与考勤管理</h3>
+              <p class="guide-lead">左侧“统计分析”包含“运行统计”和“考勤统计”两个页面，面向所有已登录成员开放，用于查看实验室整体运行态势、学生到岗汇总及各导师分表。</p>
+              <div class="guide-definition-list">
+                <div><strong>运行统计</strong><p>集中展示累计到岗人天、在册人数与覆盖率、门禁识别通过率与终端告警、可用设备、预约时长、维保与已验收采购金额，并支持点击右上角“全屏展示”用于大屏汇报。</p><span>全局总览</span></div>
+                <div><strong>考勤统计（4 个子页签）</strong><p>包含「管理总表」「导师分表」「学生与导师名单」「门禁导入与原始日志」四块，支持按月份或自定义日期筛选、导出 CSV 及打印/存为 A4 PDF。</p><span>总表与分表</span></div>
+                <div><strong>浅色 / 深蓝切换</strong><p>页面右上角可随时在默认浅色与深蓝大屏风格之间切换，且偏好保存在当前浏览器，适用于所有页面与大屏展示。</p><span>全局样式</span></div>
+              </div>
+              <h4>每月维护流程</h4>
+              <ol class="guide-steps compact">
+                <li><span>1</span><div><strong>维护学生与导师名单</strong><p>在「考勤统计 → 学生与导师名单」点击“导入学生名单”，直接上传四列模板（学生姓名、学号、导师姓名、硕士/博士；支持 .xlsx/.csv），也可逐条新增或编辑。</p></div></li>
+                <li><span>2</span><div><strong>导入海康门禁表</strong><p>点击“导入门禁表”，直接上传海康设备导出的原样 .xlsx/.csv《事件列表》文件，无需手工删列；重复导入同一份表格会自动按流水号与时间去重。</p></div></li>
+                <li><span>3</span><div><strong>核对总表与导师分表</strong><p>「管理总表」展示全室学生到岗汇总与按月每日打卡矩阵（√ / —）；切到「导师分表」可点选任意导师查看其名下学生（含联合指导学生）。</p></div></li>
+                <li><span>4</span><div><strong>排查未匹配人员与导出</strong><p>若门禁记录中有不在名单内的姓名，页面顶部会提示未匹配名单便于补录；核对后可一键导出 CSV 或打印/存为 PDF。</p></div></li>
+              </ol>
+              <div class="guide-note"><strong>统计口径说明</strong><p>① 仅统计姓名非空的“事件 / 人脸认证通过”记录，同一名学生同一自然日多次刷脸只计 1 天，无记录不等于缺勤；② 联合指导学生（如“导师甲/导师乙”）分别计入两位导师分表，管理总表仅计一次，切勿直接相加各分表；③ 运行统计的“近 7 天 / 近 30 天”以最新门禁日期回溯且只筛选考勤与门禁；选择单个实验室时仅统计该实验室的设备、设备预约、维保与采购，不计入共享会议室。</p></div>
+              <div class="guide-actions">
+                <button class="secondary-button guide-view-link" data-target-view="cockpit" type="button">打开运行统计</button>
+                <button class="primary-button guide-view-link" data-target-view="attendance" type="button">打开考勤统计 <span>→</span></button>
+              </div>
             </section>
 
             <section class="guide-panel" id="guide-panel-access" data-guide-panel="access" role="tabpanel" aria-labelledby="guide-tab-access" hidden>
@@ -907,6 +931,7 @@
                 <div><strong>身份认证</strong><p>系统只允许管理员预先创建的账号登录，不开放自主注册。</p><span>会话登录</span></div>
                 <div><strong>首次改密</strong><p>初始密码只用于第一次登录，进入业务系统前必须创建新密码。</p><span>强制执行</span></div>
                 <div><strong>权限边界</strong><p>开发者可模拟开发者、管理员和普通用户视图；其他账号按服务端角色显示对应功能。</p><span>服务端校验</span></div>
+                <div><strong>统计与考勤开放</strong><p>运行统计、管理总表、导师分表、名单维护与门禁导入面向所有已登录成员开放；成员管理、实验室维护和操作审计仅管理员与开发者可用。</p><span>全员统一</span></div>
               </div>
               <div class="guide-note warning"><strong>重要提醒</strong><p>系统已记录关键业务操作并提供一致性备份工具；正式资料仍需遵循实验室数据管理规范，不应只保留在单一系统中。</p></div>
               <h4>当前权限页面</h4>
@@ -936,6 +961,10 @@
                 <details><summary>可以自行注册新账号吗？</summary><p>不可以。系统不提供注册入口，账号由管理员统一创建和分配。</p></details>
                 <details><summary>系统升级页面应该怎么用？</summary><p>开发者先点击“检查更新”，阅读版本说明后点击“备份并升级”。升级期间页面可能短暂无法访问，刷新后查看任务状态即可。</p></details>
                 <details><summary>自动升级不可用时怎么办？</summary><p>进入“系统升级”页面的“手动升级”区域，复制命令交给服务器管理员执行。手动流程也会备份数据库、运行测试和检查健康状态。</p></details>
+                <details><summary>如何导入学生名单和海康门禁考勤表？</summary><p>进入“考勤统计”，点击右上角“导入学生名单”直接上传四列 .xlsx/.csv 模板，点击“导入门禁表”直接上传海康导出的原样《事件列表》.xlsx/.csv 即可，无需手工删列；重复上传同一份门禁表会自动去重。</p></details>
+                <details><summary>同一天刷脸多次或有联合指导学生时怎么统计？</summary><p>系统仅统计“人脸认证通过”记录，同一名学生同一自然日多次通过只计 1 人天。导师列填写“导师甲/导师乙”等联合指导格式时，学生会同时出现在两位导师的分表中，但管理总表只计 1 次，切勿将各导师分表人数直接相加。</p></details>
+                <details><summary>为什么运行统计选择单个实验室后，会议室预约不计入？</summary><p>会议室属于全实验室共享空间，不归属于单个实验室；因此按单个实验室筛选时，仅统计该实验室的设备、设备预约、维保与采购，考勤仍按全室统计。</p></details>
+                <details><summary>浅色和深蓝风格在哪里切换？如何全屏展示？</summary><p>页面右上角可随时切换“浅色 / 深蓝”全局风格并自动记住偏好；在“运行统计”页面右上角点击“全屏展示”即可隐藏侧栏进入大屏模式，按 Esc 或点击“退出全屏”恢复。</p></details>
               </div>
             </section>
           </div>
@@ -1018,8 +1047,8 @@
       </section>
     </div>
     <div class="toast" id="toast" role="status"><span class="toast-check">✓</span><span id="toast-message"></span></div>
-    <script src="./tutorial-api.js?v=1.5.1"></script>
-    <script src="./tutorial.js?v=1.5.1"></script>
-    <script src="./app.js?v=1.5.1"></script>
+    <script src="./tutorial-api.js?v=1.5.2"></script>
+    <script src="./tutorial.js?v=1.5.2"></script>
+    <script src="./app.js?v=1.5.2"></script>
   </body>
 </html>

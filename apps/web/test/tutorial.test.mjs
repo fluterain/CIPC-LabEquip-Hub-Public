@@ -11,9 +11,9 @@ function model() { const context = {}; vm.runInNewContext(script, context); retu
 
 test('tutorial catalog follows the selected role and unknown roles default to member', () => {
   const m = model();
-  assert.equal(m.lessonsForRole('member').length, 7);
-  assert.equal(m.lessonsForRole('admin').length, 9);
-  assert.equal(m.lessonsForRole('developer').length, 10);
+  assert.equal(m.lessonsForRole('member').length, 8);
+  assert.equal(m.lessonsForRole('admin').length, 10);
+  assert.equal(m.lessonsForRole('developer').length, 11);
   assert.deepEqual([...m.lessonsForRole('unknown').map(l => l.id)], [...m.lessonsForRole('member').map(l => l.id)]);
   for (const role of ['member', 'admin']) {
     const s = m.createState(role);
@@ -221,4 +221,23 @@ test('equipment creation lesson uses the real form and validates asset identifie
   assert.equal(m.currentStep(state).action, 'verify:equipment');
   assert.match(script, /#open-equipment-form/);
   assert.match(script, /#equipment-form/);
+});
+
+test('statistics lesson is available to every role and uses real cockpit and attendance controls', () => {
+  const m = model();
+  const lesson = m.lessons.find(item => item.id === 'statistics');
+  assert.ok(lesson);
+  assert.deepEqual(Array.from(lesson.roles), ['member', 'admin', 'developer']);
+  assert.equal(m.controls['nav:cockpit'], '.nav-item[data-view="cockpit"]');
+  assert.equal(m.controls['range:cockpit-7d'], '[data-cockpit-range="7d"]');
+  assert.equal(m.controls['jump:attendance'], '#cockpit-jump-attendance');
+  assert.equal(m.controls['tab:advisor'], '[data-attendance-tab="advisor"]');
+  assert.equal(m.controls['verify:statistics'], '.att-report-summary-card');
+  const state = m.createState('member');
+  assert.equal(m.start(state, 'statistics').ok, true);
+  for (const action of ['nav:cockpit', 'range:cockpit-7d', 'jump:attendance', 'tab:advisor', 'verify:statistics']) {
+    assert.equal(m.currentStep(state).action, action);
+    assert.equal(m.advance(state, action, {}).ok, true);
+  }
+  assert.equal(state.completed, true);
 });

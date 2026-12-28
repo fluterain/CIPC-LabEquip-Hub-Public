@@ -142,6 +142,9 @@ test("update center polls queued tasks and stops after completion", () => {
 });
 
 test("help guide is detailed and the update center exposes manual upgrade instructions", () => {
+  assert.match(html, /id="guide-panel-statistics"/);
+  assert.match(html, /id="guide-tab-statistics"/);
+  assert.doesNotMatch(html, /批量写入和文件导出尚待实现/);
   assert.match(html, /id="guide-panel-upgrade"/);
   assert.match(html, /id="update-manual-command"/);
   assert.match(html, /id="update-manual-copy"/);
@@ -161,8 +164,8 @@ test("manual upgrade instructions never fall back to a stale hard-coded release"
 });
 
 test("release assets use a fresh cache-busting version", () => {
-  assert.match(html, /styles\.css\?v=1\.5\.1/);
-  assert.match(html, /app\.js\?v=1\.5\.1/);
+  assert.match(html, /styles\.css\?v=1\.5\.2/);
+  assert.match(html, /app\.js\?v=1\.5\.2/);
 });
 
 

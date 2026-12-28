@@ -24,8 +24,118 @@
     role = ["member", "admin", "developer"].includes(role) ? role : "member";
     values = clone(values);
     const now = new Date().toISOString();
-    const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 1);
-    const tomorrowDate = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, "0")}-${String(tomorrow.getDate()).padStart(2, "0")}`;
+    const fmtDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const shiftDate = (offset) => { const d = new Date(); d.setDate(d.getDate() + offset); return fmtDate(d); };
+    const todayDate = shiftDate(0);
+    const tomorrowDate = shiftDate(1);
+    const datasetMinDate = shiftDate(-29);
+    const demoRoster = [
+      { id: "demo-stu-1", studentName: "示例同学甲", studentNo: "20260001", employeeNo: "1001", advisorName: "示例导师甲", advisorUsername: "", degreeLevel: "博士", notes: "演示名单（全勤示例）", dates: [shiftDate(-12), shiftDate(-4), shiftDate(-2), shiftDate(-1), todayDate], passesPerDay: 2 },
+      { id: "demo-stu-2", studentName: "示例同学乙", studentNo: "20260002", employeeNo: "1002", advisorName: "示例导师甲/示例导师乙", advisorUsername: "", degreeLevel: "硕士", notes: "演示名单（联合指导示例）", dates: [shiftDate(-2), todayDate], passesPerDay: 1 },
+      { id: "demo-stu-3", studentName: "示例同学丙", studentNo: "20260003", employeeNo: "1003", advisorName: "示例导师乙", advisorUsername: "", degreeLevel: "硕士", notes: "演示名单（零打卡示例）", dates: [], passesPerDay: 0 }
+    ];
+    const demoAdvisors = ["示例导师甲", "示例导师乙"];
+    const splitAdvisors = (raw) => String(raw || "").split(/[\/、,，;；]+/).map(item => item.trim()).filter(Boolean);
+    function buildDateRange(from, to) {
+      const dates = [];
+      const cursor = new Date(`${from}T12:00:00Z`);
+      const end = new Date(`${to}T12:00:00Z`);
+      while (Number.isFinite(cursor.getTime()) && cursor <= end && dates.length < 62) {
+        dates.push(cursor.toISOString().slice(0, 10));
+        cursor.setUTCDate(cursor.getUTCDate() + 1);
+      }
+      return dates;
+    }
+    function buildAttendanceReport(params = {}) {
+      let dateFrom = shiftDate(-29);
+      let dateTo = todayDate;
+      if (params.month && /^\d{4}-\d{2}$/.test(params.month)) {
+        const [y, m] = params.month.split("-").map(Number);
+        dateFrom = `${params.month}-01`;
+        dateTo = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+      } else {
+        if (params.dateFrom && /^\d{4}-\d{2}-\d{2}$/.test(params.dateFrom)) dateFrom = params.dateFrom;
+        if (params.dateTo && /^\d{4}-\d{2}-\d{2}$/.test(params.dateTo)) dateTo = params.dateTo;
+      }
+      if (dateTo < dateFrom) dateTo = dateFrom;
+      const dates = buildDateRange(dateFrom, dateTo);
+      const dateSet = new Set(dates);
+      const q = String(params.q || "").trim().toLowerCase();
+      const selectedAdvisor = params.advisor && demoAdvisors.includes(params.advisor) ? params.advisor : "";
+      const summarize = (list) => {
+        const rosterCount = list.length;
+        const presentCount = list.filter(s => s.daysCount > 0).length;
+        const zeroCount = rosterCount - presentCount;
+        const personDays = list.reduce((sum, s) => sum + s.daysCount, 0);
+        const presentRate = rosterCount ? Number(((presentCount / rosterCount) * 100).toFixed(1)) : 0;
+        return { rosterCount, presentCount, zeroCount, personDays, presentRate };
+      };
+      const mappedAll = demoRoster.map((item) => {
+        const matchedDates = item.dates.filter(d => dateSet.has(d)).sort();
+        const daysCount = matchedDates.length;
+        return {
+          studentName: item.studentName,
+          studentNo: item.studentNo,
+          advisorName: item.advisorName,
+          degreeLevel: item.degreeLevel,
+          daysCount,
+          passCount: daysCount * Math.max(1, item.passesPerDay),
+          dates: matchedDates,
+          datesDisplay: matchedDates.length ? matchedDates.map(d => d.slice(5)).join("、") : "—"
+        };
+      });
+      const allAdvisorSummaries = demoAdvisors.map((advisorName) => {
+        const group = mappedAll.filter(s => splitAdvisors(s.advisorName).includes(advisorName));
+        return { advisorName, ...summarize(group) };
+      });
+      const visibleStudents = mappedAll.filter((s) => {
+        if (selectedAdvisor && !splitAdvisors(s.advisorName).includes(selectedAdvisor)) return false;
+        if (q && ![s.studentName, s.studentNo, s.advisorName].some(v => v.toLowerCase().includes(q))) return false;
+        return true;
+      });
+      const summary = summarize(visibleStudents);
+      const dailyPersonDays = dates.map((date) => ({ date, count: visibleStudents.filter(s => s.dates.includes(date)).length }));
+      const monthBuckets = new Map();
+      for (const d of dates) {
+        const key = d.slice(0, 7);
+        if (!monthBuckets.has(key)) monthBuckets.set(key, []);
+        monthBuckets.get(key).push(d);
+      }
+      const months = [...monthBuckets.entries()].map(([monthKey, monthDates]) => {
+        const [y, mo] = monthKey.split("-");
+        const rows = visibleStudents.map((s) => {
+          const cells = monthDates.map(d => s.dates.includes(d));
+          return { studentName: s.studentName, cells, total: cells.filter(Boolean).length };
+        });
+        const dailyTotals = monthDates.map((_, idx) => rows.reduce((sum, r) => sum + (r.cells[idx] ? 1 : 0), 0));
+        return {
+          month: monthKey,
+          label: `${y} 年 ${Number(mo)} 月`,
+          days: monthDates.map(d => ({ date: d, dayLabel: String(Number(d.slice(8, 10))) })),
+          rows,
+          dailyTotals,
+          grandTotal: dailyTotals.reduce((a, b) => a + b, 0)
+        };
+      });
+      const availableMonths = [...new Set([datasetMinDate.slice(0, 7), todayDate.slice(0, 7)])];
+      return {
+        scope: selectedAdvisor ? "advisor" : "all",
+        isManager: true,
+        hasRoster: true,
+        advisorLabel: selectedAdvisor,
+        defaultAdvisor: demoAdvisors[0],
+        reportTitle: selectedAdvisor ? `${selectedAdvisor} · 导师分表` : "管理总表",
+        range: { dateFrom, dateTo, totalCalendarDays: dates.length, matrixAvailable: true, dailyTrendAvailable: true, datasetMinDate, datasetMaxDate: todayDate, availableMonths },
+        advisors: demoAdvisors,
+        allAdvisorSummaries,
+        summary,
+        students: visibleStudents.map(({ dates: _ignored, ...rest }) => rest),
+        months,
+        dailyPersonDays,
+        advisorBreakdown: allAdvisorSummaries,
+        unmatchedPeople: []
+      };
+    }
     const currentUser = { id: "demo-user", username: "demo01", displayName: "演示同学", role, laboratoryId: "demo-lab", laboratoryName: "光电实验室", mustChangePassword: false, createdAt: now, updatedAt: now };
     const equipment = [
       { id: "scope", name: "数字示波器", code: "DEMO-001", metric: "100 MHz / 4 通道", icon: "∿", thumb: "thumb-orange", status: "available" },
@@ -163,23 +273,65 @@
           return { currentVersion: data.updateStatus.currentVersion, latestVersion: "0.0.2", updateAvailable: data.updateStatus.currentVersion !== "0.0.2", releaseNotes: "【虚拟版本演练】练习检查更新、备份并升级与核对结果。此处不连接版本仓库，不创建真实备份，不执行部署。", checkedAt: now };
         }
         if (route === "/dashboard/summary") {
+          const range = ["7d", "30d", "all"].includes(params.range) ? params.range : "30d";
+          const dateFrom = range === "7d" ? shiftDate(-6) : datasetMinDate;
+          const dateTo = todayDate;
+          const report = buildAttendanceReport({ dateFrom, dateTo });
+          const selectedLab = params.laboratoryId ? data.laboratories.find(item => item.id === params.laboratoryId) : null;
+          const scopedEquipment = selectedLab ? data.equipment.filter(e => e.laboratoryId === selectedLab.id) : data.equipment;
+          const availableCount = scopedEquipment.filter(e => e.status === "available").length;
+          const maintenanceCount = scopedEquipment.filter(e => e.status === "maintenance").length;
+          const availabilityRate = scopedEquipment.length ? Number(((availableCount / scopedEquipment.length) * 100).toFixed(1)) : 0;
+          const rawPassEvents = report.students.reduce((sum, s) => sum + s.passCount, 0);
+          const authFailEvents = 1;
+          const passRate = rawPassEvents + authFailEvents > 0 ? Number(((rawPassEvents / (rawPassEvents + authFailEvents)) * 100).toFixed(1)) : null;
           return {
-            meta: { range: params.range || "30d", dateFrom: tomorrowDate, dateTo: tomorrowDate, totalCalendarDays: 1, dailyTrendAvailable: true, datasetMinDate: tomorrowDate, datasetMaxDate: tomorrowDate, latestImportAt: now, generatedAt: now, laboratoryId: "", laboratoryName: "全部实验室", hasAuthAttempts: false, hasAttendanceData: false },
-            attendance: { scope: "all", reportTitle: "管理总表", advisorLabel: "", hasRoster: false, rosterSummary: { rosterCount: 0, presentCount: 0, zeroCount: 0, personDays: 0, presentRate: 0 }, advisorBreakdown: [], dailyPersonDays: [], topStudents: [], unmatchedCount: 0, totals: { rawEvents: 0, rawPassEvents: 0, effectivePunches: 0, collapsedDuplicates: 0, uniquePeople: 0, activeDays: 0, avgDaysPerPerson: 0, lateNightPunches: 0, cardPassEvents: 0, exitButtonEvents: 0, authFailEvents: 0, deviceAlertEvents: 0, passRate: null, workInCount: 0, workOutCount: 0, undefinedStateCount: 0 }, dailyTrend: [], timeBands: [], deviceHealth: { alertBreakdown: [] } },
-            equipment: { total: data.equipment.length, available: data.equipment.filter((e) => e.status === "available").length, maintenance: data.equipment.filter((e) => e.status === "maintenance").length, disabled: 0, retired: 0, availabilityRate: 66.7, reservationCount: data.reservations.length, reservationHours: 1, roomReservationCount: data.roomReservations.length, roomReservationHours: 0, activeMaintenanceCount: data.maintenanceRecords.length, maintenanceCost: 0, procurementAcceptedTotal: 0, procurementAcceptedCount: 0, procurementPendingCount: 0 },
-            labMatrix: data.laboratories.map((lab) => ({ id: lab.id, code: lab.code, name: lab.name, alias: lab.alias, equipmentTotal: data.equipment.length, equipmentAvailable: data.equipment.filter((e) => e.status === "available").length, equipmentMaintenance: data.equipment.filter((e) => e.status === "maintenance").length, reservationCount: data.reservations.length, healthStatus: "normal" })),
-            monitorIndicators: []
+            meta: { range, dateFrom, dateTo, totalCalendarDays: report.range.totalCalendarDays, dailyTrendAvailable: true, datasetMinDate, datasetMaxDate: todayDate, latestImportAt: now, generatedAt: now, laboratoryId: selectedLab?.id || "", laboratoryName: selectedLab?.name || "全部实验室", hasAuthAttempts: true, hasAttendanceData: true },
+            attendance: {
+              scope: "all", reportTitle: "管理总表", advisorLabel: "", hasRoster: true,
+              rosterSummary: report.summary, advisorBreakdown: report.advisorBreakdown, dailyPersonDays: report.dailyPersonDays,
+              topStudents: [...report.students].sort((a, b) => b.daysCount - a.daysCount), unmatchedCount: 0,
+              totals: { rawEvents: rawPassEvents + authFailEvents, rawPassEvents, effectivePunches: report.summary.personDays, collapsedDuplicates: Math.max(0, rawPassEvents - report.summary.personDays), uniquePeople: report.summary.presentCount, activeDays: report.dailyPersonDays.filter(d => d.count > 0).length, avgDaysPerPerson: report.summary.presentCount ? Number((report.summary.personDays / report.summary.presentCount).toFixed(1)) : 0, lateNightPunches: 0, cardPassEvents: 0, exitButtonEvents: 0, authFailEvents, deviceAlertEvents: 0, passRate, workInCount: rawPassEvents, workOutCount: 0, undefinedStateCount: 0 },
+              dailyTrend: [], timeBands: [], deviceHealth: { alertBreakdown: [] }
+            },
+            equipment: {
+              total: scopedEquipment.length, available: availableCount, maintenance: maintenanceCount, disabled: 0, retired: 0, availabilityRate,
+              reservationCount: data.reservations.length, reservationHours: data.reservations.length,
+              roomReservationCount: selectedLab ? 0 : data.roomReservations.length, roomReservationHours: 0,
+              activeMaintenanceCount: data.maintenanceRecords.filter(r => r.status !== "completed").length,
+              maintenanceCost: data.maintenanceRecords.reduce((sum, r) => sum + Number(r.cost || 0), 0),
+              procurementAcceptedTotal: data.procurementRecords.filter(r => r.status === "accepted").reduce((sum, r) => sum + Number(r.amount || 0), 0),
+              procurementAcceptedCount: data.procurementRecords.filter(r => r.status === "accepted").length,
+              procurementPendingCount: data.procurementRecords.filter(r => r.status === "pending").length
+            },
+            labMatrix: data.laboratories.map((lab) => {
+              const labEquip = data.equipment.filter(e => e.laboratoryId === lab.id);
+              const labMaint = labEquip.filter(e => e.status === "maintenance").length;
+              return { id: lab.id, code: lab.code, name: lab.name, alias: lab.alias, equipmentTotal: labEquip.length, equipmentAvailable: labEquip.filter(e => e.status === "available").length, equipmentMaintenance: labMaint, reservationCount: data.reservations.length, healthStatus: labMaint > 0 ? "attention" : "normal" };
+            }),
+            monitorIndicators: [
+              { name: "名单到岗覆盖率", module: "人员考勤", value: String(report.summary.presentRate), unit: "%", status: "normal", note: `有到岗 ${report.summary.presentCount} 人 · 零打卡 ${report.summary.zeroCount} 人` },
+              { name: "累计到岗人天", module: "人员考勤", value: String(report.summary.personDays), unit: "人天", status: "normal", note: `管理总表 · 统计 ${report.range.totalCalendarDays} 天` },
+              { name: "门禁识别通过率", module: "门禁运行", value: passRate == null ? "—" : String(passRate), unit: "%", status: "normal", note: `识别失败 ${authFailEvents} 次 · 终端告警 0 次` },
+              { name: "仪器设备完好可用率", module: "仪器设备", value: String(availabilityRate), unit: "%", status: maintenanceCount > 0 ? "attention" : "normal", note: `可用 ${availableCount} / 共 ${scopedEquipment.length} 台` }
+            ]
           };
         }
-        if (route === "/attendance/report") {
-          return { scope: "all", isManager: true, hasRoster: false, advisorLabel: "", defaultAdvisor: "", reportTitle: "管理总表", range: { dateFrom: tomorrowDate, dateTo: tomorrowDate, totalCalendarDays: 1, matrixAvailable: true, dailyTrendAvailable: true, datasetMinDate: "", datasetMaxDate: "", availableMonths: [] }, advisors: [], allAdvisorSummaries: [], summary: { rosterCount: 0, presentCount: 0, zeroCount: 0, personDays: 0, presentRate: 0 }, students: [], months: [], dailyPersonDays: [], advisorBreakdown: [], unmatchedPeople: [] };
-        }
-        if (route === "/attendance/roster") return [];
+        if (route === "/attendance/report") return buildAttendanceReport(params);
+        if (route === "/attendance/roster") return demoRoster.map(({ dates: _d, passesPerDay: _p, ...rest }) => rest);
         if (route === "/attendance/summary") {
-          return { range: { dateFrom: "", dateTo: "", datasetMinDate: "", datasetMaxDate: "", latestImportAt: null }, options: { dedupe: true, excludeTest: true, sourceLabel: "", query: "" }, sources: [], totals: { rawEvents: 0, rawPassEvents: 0, effectivePunches: 0, collapsedDuplicates: 0, uniquePeople: 0, activeDays: 0, avgDaysPerPerson: 0, lateNightPunches: 0, cardPassEvents: 0, exitButtonEvents: 0, authFailEvents: 0, deviceAlertEvents: 0, passRate: null, workInCount: 0, workOutCount: 0, undefinedStateCount: 0 }, dailyTrend: [], hourlyDistribution: [], timeBands: [], personSummary: [], dailyPersonDetails: [], deviceHealth: { alertBreakdown: [], recentAlerts: [] } };
+          const report = buildAttendanceReport(params);
+          const rawPassEvents = report.students.reduce((sum, s) => sum + s.passCount, 0);
+          return { range: { dateFrom: report.range.dateFrom, dateTo: report.range.dateTo, datasetMinDate, datasetMaxDate: todayDate, latestImportAt: now }, options: { dedupe: true, excludeTest: true, sourceLabel: "", query: "" }, sources: ["示例主门禁 · 1号门"], totals: { rawEvents: rawPassEvents + 1, rawPassEvents, effectivePunches: report.summary.personDays, collapsedDuplicates: Math.max(0, rawPassEvents - report.summary.personDays), uniquePeople: report.summary.presentCount, activeDays: report.dailyPersonDays.filter(d => d.count > 0).length, avgDaysPerPerson: report.summary.presentCount ? Number((report.summary.personDays / report.summary.presentCount).toFixed(1)) : 0, lateNightPunches: 0, cardPassEvents: 0, exitButtonEvents: 0, authFailEvents: 1, deviceAlertEvents: 0, passRate: 92.3, workInCount: rawPassEvents, workOutCount: 0, undefinedStateCount: 0 }, dailyTrend: [], hourlyDistribution: [], timeBands: [], personSummary: [], dailyPersonDetails: [], deviceHealth: { alertBreakdown: [], recentAlerts: [] } };
         }
-        if (route === "/attendance/events") return { items: [], pagination: { page: 1, pageSize: 20, total: 0, totalPages: 1 } };
-        if (route === "/attendance/imports") return [];
+        if (route === "/attendance/events") {
+          const items = [
+            { id: "demo-ev-1", eventTime: `${todayDate} 09:05:12`, personName: "示例同学甲", employeeNo: "1001", cardNo: "", majorType: "事件", minorType: "人脸认证通过", category: "attendance_pass", attendanceState: "上班", sourceLabel: "示例主门禁 · 1号门" },
+            { id: "demo-ev-2", eventTime: `${todayDate} 09:18:40`, personName: "示例同学乙", employeeNo: "1002", cardNo: "", majorType: "事件", minorType: "人脸认证通过", category: "attendance_pass", attendanceState: "上班", sourceLabel: "示例主门禁 · 1号门" }
+          ];
+          return { items, pagination: { page: 1, pageSize: 20, total: items.length, totalPages: 1 } };
+        }
+        if (route === "/attendance/imports") return [{ id: "demo-imp-1", fileName: "示例门禁记录.xlsx", sourceLabel: "示例主门禁 · 1号门", insertedRows: 12, duplicateRows: 0, dateFrom: datasetMinDate, dateTo: todayDate, uploadedByName: "演示老师", createdAt: now }];
       }
       if (method === "POST") {
         if (route === "/equipment") return addEquipment(input);

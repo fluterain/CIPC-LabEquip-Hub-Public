@@ -54,6 +54,13 @@
       step("accept:procurement", "更新验收状态", "在采购列表的状态下拉框选择“已验收”；与真实系统一样，选择后直接保存。", "procurement-saved", { fields: [field("status", "验收状态", "accepted", "select", [["pending", "待验收"], ["accepted", "已验收"], ["rejected", "验收未通过"]])], cta: "确认验收状态", validate: "accept" }),
       step("verify:procurement", "核对验收结果", "确认列表显示“已验收”。真实系统中，验收结果应与实际收货情况一致。", "procurement-accepted", { cta: "完成练习" })
     ], ["采购信息应记录供应商、日期、金额与说明。", "验收状态需要依据实际情况更新，系统会保留审计记录。"]),
+    lesson("statistics", "查看运行统计与考勤分表", "在运行统计切换周期，跳转全室管理总表并核对导师分表。", all, [
+      step("nav:cockpit", "打开运行统计", "点击左侧“统计分析”下的“运行统计”，查看实验室到岗、设备、预约与经费总览。", "overview"),
+      step("range:cockpit-7d", "切换近 7 天考勤周期", "点击“近 7 天”。该切换以最新门禁记录回溯，仅筛选考勤与门禁数据，不影响设备和累计金额。", "cockpit"),
+      step("jump:attendance", "打开全室管理总表", "点击首卡右上角的“考勤报告 →”，系统会自动沿用相同日期打开全室“管理总表”。", "cockpit-7d"),
+      step("tab:advisor", "切换到导师分表", "点击“导师分表”页签，查看指定导师名下学生的专属到岗汇总与逐日矩阵（含联合指导学生）。", "attendance-report"),
+      step("verify:statistics", "核对分表与统计口径", "确认导师分表中的到岗天数、零打卡提示和逐日表，然后点击“已核对，完成练习”。", "attendance-advisor", { cta: "已核对，完成练习" })
+    ], ["运行统计的“近 7 天 / 近 30 天”只筛选考勤与门禁；单实验室筛选不计共享会议室。", "管理总表与导师分表按自然日去重（同日多次人脸通过计 1 天）；联合指导学生计入每位导师分表，全室仅计一次。"]),
     lesson("members", "创建成员账号", "管理员练习创建账号、分配角色与实验室。", managers, [
       step("nav:members", "打开成员与权限", "点击“成员与权限”。演示里不会读取或创建真实账号。", "overview"),
       step("new:member", "新增成员", "点击“新增成员”。用户名应唯一，角色按工作职责分配。", "members", { cta: "新增成员" }),
@@ -149,6 +156,9 @@
     'nav:maintenance': '.nav-item[data-view="maintenance"]', 'nav:records': '.nav-item[data-view="records"]',
     'new:equipment': '#open-equipment-form', 'submit:equipment': '#equipment-form',
     'nav:members': '.nav-item[data-view="members"]', 'nav:update': '.nav-item[data-view="update"]',
+    'nav:cockpit': '.nav-item[data-view="cockpit"]', 'range:cockpit-7d': '[data-cockpit-range="7d"]',
+    'jump:attendance': '#cockpit-jump-attendance', 'tab:advisor': '[data-attendance-tab="advisor"]',
+    'verify:statistics': '.att-report-summary-card',
     'search:equipment': '#directory-search', 'open:equipment': '#equipment-directory [data-equipment-id="scope"] .directory-row-action',
     'reserve:equipment': '#reserve-from-drawer', 'submit:booking': '#reservation-form', 'submit:room': '#reservation-form',
     'cancel:booking': '.my-reservation-cancel[data-reservation-id="demo-booking"]',
@@ -259,9 +269,20 @@
       const rect=target.getBoundingClientRect();
       root.querySelector('#practice-coach')?.classList.toggle('coach-left',rect.left+rect.width/2 > doc.defaultView.innerWidth*.5);
     }
-    const routes = {overview:'overview', 'equipment-new':'equipment', 'equipment-form':'equipment', 'equipment-saved':'equipment',equipment:'equipment',search:'equipment',detail:'equipment',booking:'equipment',booked:'equipment',calendar:'calendar',mine:'my-reservations',cancelled:'my-reservations',rooms:'meeting-rooms','room-form':'meeting-rooms','room-booked':'meeting-rooms',maintenance:'maintenance','maintenance-form':'maintenance','maintenance-saved':'maintenance',records:'records','procurement-form':'records','procurement-saved':'records','procurement-accepted':'records',members:'members','member-form':'members','member-saved':'members',laboratories:'members','lab-form':'members','lab-edit':'members','lab-saved':'members','lab-updated':'members',upgrade:'update',release:'update','upgrade-ready':'update','upgrade-done':'update'};
+    const routes = {overview:'overview', cockpit:'cockpit', 'cockpit-7d':'cockpit', 'attendance-report':'attendance', 'attendance-advisor':'attendance', 'equipment-new':'equipment', 'equipment-form':'equipment', 'equipment-saved':'equipment',equipment:'equipment',search:'equipment',detail:'equipment',booking:'equipment',booked:'equipment',calendar:'calendar',mine:'my-reservations',cancelled:'my-reservations',rooms:'meeting-rooms','room-form':'meeting-rooms','room-booked':'meeting-rooms',maintenance:'maintenance','maintenance-form':'maintenance','maintenance-saved':'maintenance',records:'records','procurement-form':'records','procurement-saved':'records','procurement-accepted':'records',members:'members','member-form':'members','member-saved':'members',laboratories:'members','lab-form':'members','lab-edit':'members','lab-saved':'members','lab-updated':'members',upgrade:'update',release:'update','upgrade-ready':'update','upgrade-done':'update'};
     async function prepare(doc,item) {
       doc.querySelector(`.nav-item[data-view="${routes[item.view]}"]`).click();
+      if(['cockpit','cockpit-7d','attendance-report','attendance-advisor'].includes(item.view)) {
+        await new Promise(resolve=>setTimeout(resolve,30));
+      }
+      if(item.view==='cockpit-7d') {
+        doc.querySelector(controls['range:cockpit-7d'])?.click();
+        await new Promise(resolve=>setTimeout(resolve,30));
+      }
+      if(item.view==='attendance-advisor') {
+        doc.querySelector(controls['tab:advisor'])?.click();
+        await new Promise(resolve=>setTimeout(resolve,30));
+      }
       if(['equipment','detail','booking'].includes(item.view) && state.values['search:equipment']) {
         doc.querySelector('#directory-search').value=state.values['search:equipment'].query;
         doc.querySelector('#directory-search').dispatchEvent(new Event('input',{bubbles:true}));

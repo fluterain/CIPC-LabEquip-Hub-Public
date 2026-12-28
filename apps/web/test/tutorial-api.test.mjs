@@ -263,3 +263,30 @@ test('every business role can create equipment in all four statuses and replay d
     }
   }
 });
+
+test('tutorial statistics and attendance endpoints return synthetic co-advisor and range data', async () => {
+  const api = create({ role: 'member' });
+  const summary30 = await api.request('/dashboard/summary?range=30d');
+  const summary7 = await api.request('/dashboard/summary?range=7d');
+  const summaryLab = await api.request('/dashboard/summary?range=7d&laboratoryId=demo-lab');
+  assert.equal(summary30.meta.hasAttendanceData, true);
+  assert.equal(summary30.attendance.rosterSummary.rosterCount, 3);
+  assert.equal(summary30.attendance.rosterSummary.personDays, 7);
+  assert.equal(summary7.attendance.rosterSummary.personDays, 6);
+  assert.equal(summary7.meta.totalCalendarDays, 7);
+  assert.equal(summaryLab.meta.laboratoryId, 'demo-lab');
+  assert.equal(summaryLab.equipment.roomReservationCount, 0);
+
+  const reportAll = await api.request('/attendance/report');
+  assert.equal(reportAll.scope, 'all');
+  assert.equal(reportAll.summary.rosterCount, 3);
+  assert.equal(reportAll.summary.zeroCount, 1);
+  assert.deepEqual(Array.from(reportAll.advisors), ['示例导师甲', '示例导师乙']);
+  assert.ok(reportAll.months.length >= 1);
+
+  const reportAdv = await api.request(`/attendance/report?advisor=${encodeURIComponent('示例导师甲')}`);
+  assert.equal(reportAdv.scope, 'advisor');
+  assert.equal(reportAdv.reportTitle, '示例导师甲 · 导师分表');
+  assert.equal(reportAdv.summary.rosterCount, 2);
+  assert.equal(reportAdv.students.some(s => s.advisorName.includes('/')), true);
+});

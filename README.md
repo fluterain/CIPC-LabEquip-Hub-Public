@@ -2,12 +2,12 @@
 
 实验室资源平台是实验室内部的设备台账、设备/会议室预约、维修保养、采购记录和操作审计平台。
 
-- 最新代码版本：`v1.5.1`
+- 最新代码版本：`v1.5.2`
 - 推荐部署环境：Ubuntu 22.04 / 24.04 LTS，Node.js 22-24，Docker Engine + Compose
 - 推荐使用方式：校内局域网部署，不开放公网 API
 - 数据存储：单机 SQLite，生产数据与代码目录分离
 
-> `v1.5.1` 已正式发布，在 `v1.5.0` 基础上拆清“一个日常工作台、两个统计入口”并按需加载统计，修正长区间/单实验室/零分母统计口径，加固 Dockge 一键升级的备份校验与故障回滚，修复符号链接 CLI 主入口并优化手机端排版；新部署与升级固定使用 `v1.5.1` 标签。版本差异见 [版本矩阵](docs/VERSION_MATRIX.md)，Dockge 升级见 [v1.5.1 老师服务器升级与考勤导入手册](docs/TEACHER_UPGRADE_GUIDE_v1.5.1.md)。
+> `v1.5.2` 已正式发布，在 `v1.5.1` 基础上补齐应用内「使用指南」的「统计与考勤」专节、角色指南、最新导入/导出说明与常见问题，并在「边做边学」互动课堂新增统计与考勤虚拟实操课；新部署与升级固定使用 `v1.5.2` 标签。版本差异见 [版本矩阵](docs/VERSION_MATRIX.md)，Dockge 升级见 [v1.5.2 老师服务器升级与考勤导入手册](docs/TEACHER_UPGRADE_GUIDE_v1.5.2.md)。
 
 ## Ubuntu 22.04 上用 Dockge 部署（实验室端口 5255）
 
@@ -107,7 +107,7 @@ sudo usermod -aG docker "$USER"
 ```bash
 sudo install -d -m 0755 -o "$USER" -g "$USER" /opt/cipc-labequip
 
-git clone --branch v1.5.1 --depth 1 \
+git clone --branch v1.5.2 --depth 1 \
   https://github.com/fluterain/CIPC-LabEquip-Hub-Public.git \
   /opt/cipc-labequip/current
 
@@ -365,6 +365,8 @@ pnpm check
 
 ## 版本与文档
 
+- [v1.5.2 发布说明](docs/RELEASE_NOTES_v1.5.2.md)
+- [v1.5.2 老师服务器升级与考勤导入手册](docs/TEACHER_UPGRADE_GUIDE_v1.5.2.md)
 - [v1.5.1 发布说明](docs/RELEASE_NOTES_v1.5.1.md)
 - [v1.5.1 老师服务器升级与考勤导入手册](docs/TEACHER_UPGRADE_GUIDE_v1.5.1.md)
 - [v1.5.0 发布说明](docs/RELEASE_NOTES_v1.5.0.md)
