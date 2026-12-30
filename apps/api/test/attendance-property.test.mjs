@@ -273,7 +273,7 @@ describe("spreadsheet parser, attendance analytics, facility records, and cockpi
       const memberCookie = await login("member01", "123456");
       const xlsxBase64 = buildHikvisionXlsx(sampleHikvisionRows).toString("base64");
 
-      // Unauthenticated requests are rejected, while member and developer share full attendance import capability
+      // Unauthenticated requests are rejected with 401
       const unauth = await fetch(`${base}/api/attendance/import`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -281,32 +281,60 @@ describe("spreadsheet parser, attendance analytics, facility records, and cockpi
       });
       assert.equal(unauth.status, 401);
 
-      // Member imports XLSX cleanly (unified capability across all authenticated roles)
+      // Regular member cannot import attendance, manage roster, or query raw events/imports/summary
+      for (const [method, endpoint, body] of [
+        ["POST", "/api/attendance/import", { fileName: "events.xlsx", sourceLabel: "3楼门禁", contentBase64: xlsxBase64 }],
+        ["GET", "/api/attendance/roster", null],
+        ["POST", "/api/attendance/roster", { studentName: "越权测试", advisorName: "测试" }],
+        ["POST", "/api/attendance/roster/import", { fileName: "r.csv", contentBase64: Buffer.from("姓名,学号,导师,层次\n甲,1,乙,硕士", "utf8").toString("base64") }],
+        ["GET", "/api/attendance/summary", null],
+        ["GET", "/api/attendance/events", null],
+        ["GET", "/api/attendance/events.csv", null],
+        ["GET", "/api/attendance/imports", null]
+      ]) {
+        const res = await fetch(`${base}${endpoint}`, {
+          method,
+          headers: { ...(body ? { "Content-Type": "application/json" } : {}), Cookie: memberCookie },
+          ...(body ? { body: JSON.stringify(body) } : {})
+        });
+        assert.equal(res.status, 403, `member should be rejected on ${method} ${endpoint}`);
+      }
+
+      // Manager/developer imports 3楼门禁 XLSX cleanly
       const firstImportRes = await fetch(`${base}/api/attendance/import`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", Cookie: memberCookie },
-        body: JSON.stringify({ fileName: "events.xlsx", sourceLabel: "1号门", contentBase64: xlsxBase64 })
+        headers: { "Content-Type": "application/json", Cookie: devCookie },
+        body: JSON.stringify({ fileName: "3f-events.xlsx", sourceLabel: "3楼门禁", contentBase64: xlsxBase64 })
       });
       assert.equal(firstImportRes.status, 201);
       const firstImport = (await firstImportRes.json()).data;
       assert.equal(firstImport.importRecord.insertedRows, 9);
       assert.equal(firstImport.importRecord.duplicateRows, 0);
 
-      // Re-importing same file deduplicates cleanly
+      // Re-importing same 3楼门禁 file deduplicates cleanly
       const secondImportRes = await fetch(`${base}/api/attendance/import`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Cookie: devCookie },
-        body: JSON.stringify({ fileName: "events.xlsx", sourceLabel: "1号门", contentBase64: xlsxBase64 })
+        body: JSON.stringify({ fileName: "3f-events.xlsx", sourceLabel: "3楼门禁", contentBase64: xlsxBase64 })
       });
       assert.equal(secondImportRes.status, 201);
       const secondImport = (await secondImportRes.json()).data;
       assert.equal(secondImport.importRecord.insertedRows, 0);
       assert.equal(secondImport.importRecord.duplicateRows, 9);
 
-      // Attendance summary excludes 测试 and collapses 2s burst by default
-      const summaryRes = await fetch(`${base}/api/attendance/summary`, { headers: { Cookie: memberCookie } });
-      assert.equal(summaryRes.status, 200);
-      const summary = (await summaryRes.json()).data;
+      // Importing 4楼门禁 merges into the same report while keeping per-door batch separation
+      const fourFloorRes = await fetch(`${base}/api/attendance/import`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: devCookie },
+        body: JSON.stringify({ fileName: "4f-events.xlsx", sourceLabel: "4楼门禁", contentBase64: xlsxBase64 })
+      });
+      assert.equal(fourFloorRes.status, 201);
+      const fourFloorImport = (await fourFloorRes.json()).data;
+      assert.equal(fourFloorImport.importRecord.insertedRows, 9);
+      // Clean up 4楼门禁 batch right after verifying cross-door merge later, or check single-door summary first
+      const summary3fRes = await fetch(`${base}/api/attendance/summary?sourceLabel=${encodeURIComponent("3楼门禁")}`, { headers: { Cookie: devCookie } });
+      assert.equal(summary3fRes.status, 200);
+      const summary = (await summary3fRes.json()).data;
       assert.equal(summary.totals.uniquePeople, 2);
       assert.equal(summary.totals.effectivePunches, 3);
       assert.equal(summary.totals.collapsedDuplicates, 1);
@@ -315,17 +343,28 @@ describe("spreadsheet parser, attendance analytics, facility records, and cockpi
       assert.equal(summary.totals.authFailEvents, 1);
       assert.equal(summary.totals.deviceAlertEvents, 1);
 
-      // Cockpit summary integrates attendance, equipment, reservations, maintenance, and procurement
-      const cockpitRes = await fetch(`${base}/api/dashboard/summary?range=7d`, { headers: { Cookie: devCookie } });
-      assert.equal(cockpitRes.status, 200);
-      const cockpit = (await cockpitRes.json()).data;
-      assert.equal(cockpit.attendance.totals.effectivePunches, 3);
-      assert.equal(cockpit.property, undefined);
-      assert.ok(cockpit.labMatrix.length >= 1);
-      assert.equal(cockpit.monitorIndicators.length, 8);
-      assert.match(cockpit.monitorIndicators[7].value, /间实验室 · \d+ 间会议室/);
+      // Cockpit summary integrates attendance, equipment, reservations, maintenance, and procurement for BOTH dev and member
+      for (const cookie of [devCookie, memberCookie]) {
+        const cockpitRes = await fetch(`${base}/api/dashboard/summary?range=7d`, { headers: { Cookie: cookie } });
+        assert.equal(cockpitRes.status, 200);
+        const cockpit = (await cockpitRes.json()).data;
+        assert.equal(cockpit.property, undefined);
+        assert.ok(cockpit.labMatrix.length >= 1);
+        assert.equal(cockpit.monitorIndicators.length, 8);
+        assert.match(cockpit.monitorIndicators[7].value, /间实验室 · \d+ 间会议室/);
+        assert.equal(typeof cockpit.meta.daysSinceLatestRecord, "number");
+      }
 
-      // Roster import & Wu-style monthly report + server-side advisor scoping
+      // Member without any roster yet sees empty bound report, NEVER leaking raw face-pass logs
+      const memberBeforeRosterRes = await fetch(`${base}/api/attendance/report?month=2026-12`, { headers: { Cookie: memberCookie } });
+      assert.equal(memberBeforeRosterRes.status, 200);
+      const memberBeforeRoster = (await memberBeforeRosterRes.json()).data;
+      assert.equal(memberBeforeRoster.isManager, false);
+      assert.equal(memberBeforeRoster.hasBoundStudents, false);
+      assert.equal(memberBeforeRoster.students.length, 0);
+      assert.equal(memberBeforeRoster.unmatchedPeople.length, 0);
+
+      // Roster import & Wu-style monthly report + strict server-side advisor scoping
       const member01Row = db.prepare("SELECT id, display_name FROM users WHERE username = 'member01'").get();
       const rosterCsv = `\ufeff姓名,学号,门禁工号,导师,层次\r\n示例甲,S101,101,${member01Row.display_name},博士\r\n示例零打卡,S109,109,${member01Row.display_name},硕士\r\n示例乙,S102,,其他导师,硕士\r\n`;
       const rosterImp = await fetch(`${base}/api/attendance/roster/import`, {
@@ -336,57 +375,60 @@ describe("spreadsheet parser, attendance analytics, facility records, and cockpi
       assert.equal(rosterImp.status, 201);
       assert.equal((await rosterImp.json()).data.inserted, 3);
 
-      // Manager sees full 管理总表 with 3 students (2 present, 1 zero), 2 person-days (1+1), and unmatched 测试
+      // Manager sees full 管理总表 with 3 students (2 present, 1 zero), 2 person-days (cross-door same-day deduped!)
       const managerReportRes = await fetch(`${base}/api/attendance/report?month=2026-12`, { headers: { Cookie: devCookie } });
       assert.equal(managerReportRes.status, 200);
       const managerReport = (await managerReportRes.json()).data;
+      assert.equal(managerReport.isManager, true);
       assert.equal(managerReport.reportTitle, "管理总表");
       assert.equal(managerReport.summary.rosterCount, 3);
       assert.equal(managerReport.summary.presentCount, 2);
       assert.equal(managerReport.summary.zeroCount, 1);
       assert.equal(managerReport.summary.personDays, 2);
-      // 示例甲 had 3 face passes on 2026-12-21 -> counts as 1 day, 3 passes
+      // 示例甲 had 3 face passes at 3楼门禁 + 3 at 4楼门禁 on 2026-12-21 -> STILL counts as 1 day!
       const studentA = managerReport.students.find((s) => s.studentName === "示例甲");
       assert.equal(studentA.daysCount, 1);
-      assert.equal(studentA.passCount, 3);
-      // Unmatched 测试 appears in unmatchedPeople
+      assert.equal(studentA.passCount, 6);
       assert.ok(managerReport.unmatchedPeople.some((u) => u.personName === "测试"));
-      // Monthly matrix covers 2026-12 with 31 days and grandTotal 2
       assert.equal(managerReport.months.length, 1);
       assert.equal(managerReport.months[0].days.length, 31);
       assert.equal(managerReport.months[0].grandTotal, 2);
 
-      // Member sees full 管理总表 identically AND can view any advisor's 导师分表 (with own defaultAdvisor hint)
-      const memberAllRes = await fetch(`${base}/api/attendance/report?month=2026-12`, { headers: { Cookie: memberCookie } });
-      assert.equal(memberAllRes.status, 200);
-      const memberAll = (await memberAllRes.json()).data;
-      assert.equal(memberAll.scope, "all");
-      assert.equal(memberAll.reportTitle, "管理总表");
-      assert.equal(memberAll.summary.rosterCount, 3);
-      assert.equal(memberAll.defaultAdvisor, member01Row.display_name);
-      assert.equal(memberAll.allAdvisorSummaries.length, 2);
+      // Member is strictly locked to their own bound students — cannot see 管理总表 or other advisors even with ?advisor=...
+      for (const querySuffix of ["", `&advisor=${encodeURIComponent(member01Row.display_name)}`, `&advisor=${encodeURIComponent("其他导师")}`]) {
+        const res = await fetch(`${base}/api/attendance/report?month=2026-12${querySuffix}`, { headers: { Cookie: memberCookie } });
+        assert.equal(res.status, 200);
+        const scoped = (await res.json()).data;
+        assert.equal(scoped.isManager, false);
+        assert.equal(scoped.scope, "advisor");
+        assert.equal(scoped.hasBoundStudents, true);
+        assert.equal(scoped.summary.rosterCount, 2);
+        assert.equal(scoped.summary.presentCount, 1);
+        assert.equal(scoped.summary.zeroCount, 1);
+        assert.equal(scoped.advisors.length, 0);
+        assert.equal(scoped.allAdvisorSummaries.length, 0);
+        assert.equal(scoped.unmatchedPeople.length, 0);
+        assert.ok(scoped.students.every((s) => s.advisorName === member01Row.display_name));
+        assert.equal(scoped.students.some((s) => s.studentName === "示例乙"), false);
+      }
 
-      const advisorReportRes = await fetch(`${base}/api/attendance/report?month=2026-12&advisor=${encodeURIComponent(member01Row.display_name)}`, { headers: { Cookie: memberCookie } });
-      assert.equal(advisorReportRes.status, 200);
-      const advisorReport = (await advisorReportRes.json()).data;
-      assert.equal(advisorReport.scope, "advisor");
-      assert.equal(advisorReport.summary.rosterCount, 2);
-      assert.equal(advisorReport.summary.presentCount, 1);
-      assert.equal(advisorReport.summary.zeroCount, 1);
-      assert.equal(advisorReport.unmatchedPeople.length, 0);
-      assert.ok(advisorReport.students.every((s) => s.advisorName === member01Row.display_name));
-
-      const otherAdvisorRes = await fetch(`${base}/api/attendance/report?month=2026-12&advisor=${encodeURIComponent("其他导师")}`, { headers: { Cookie: memberCookie } });
+      // Manager can still inspect any other advisor's sub-report
+      const otherAdvisorRes = await fetch(`${base}/api/attendance/report?month=2026-12&advisor=${encodeURIComponent("其他导师")}`, { headers: { Cookie: devCookie } });
       assert.equal(otherAdvisorRes.status, 200);
       const otherAdvisor = (await otherAdvisorRes.json()).data;
       assert.equal(otherAdvisor.scope, "advisor");
       assert.equal(otherAdvisor.summary.rosterCount, 1);
       assert.equal(otherAdvisor.students[0].studentName, "示例乙");
 
-      // Delete first import cascades its events
+      // Member cannot delete import batch; developer deletes both door batches cleanly
+      const delForbidden = await fetch(`${base}/api/attendance/imports/${firstImport.importRecord.id}`, { method: "DELETE", headers: { Cookie: memberCookie } });
+      assert.equal(delForbidden.status, 403);
       const delImp = await fetch(`${base}/api/attendance/imports/${firstImport.importRecord.id}`, { method: "DELETE", headers: { Cookie: devCookie } });
       assert.equal(delImp.status, 200);
       assert.equal((await delImp.json()).data.deletedEvents, 9);
+      const delImp4f = await fetch(`${base}/api/attendance/imports/${fourFloorImport.importRecord.id}`, { method: "DELETE", headers: { Cookie: devCookie } });
+      assert.equal(delImp4f.status, 200);
+      assert.equal((await delImp4f.json()).data.deletedEvents, 9);
     } finally {
       app.close();
       db.close();

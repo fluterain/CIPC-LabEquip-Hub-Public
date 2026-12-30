@@ -264,11 +264,11 @@ test('every business role can create equipment in all four statuses and replay d
   }
 });
 
-test('tutorial statistics and attendance endpoints return synthetic co-advisor and range data', async () => {
-  const api = create({ role: 'member' });
-  const summary30 = await api.request('/dashboard/summary?range=30d');
-  const summary7 = await api.request('/dashboard/summary?range=7d');
-  const summaryLab = await api.request('/dashboard/summary?range=7d&laboratoryId=demo-lab');
+test('tutorial statistics and attendance endpoints enforce member advisor scoping while keeping cockpit open', async () => {
+  const memberApi = create({ role: 'member' });
+  const summary30 = await memberApi.request('/dashboard/summary?range=30d');
+  const summary7 = await memberApi.request('/dashboard/summary?range=7d');
+  const summaryLab = await memberApi.request('/dashboard/summary?range=7d&laboratoryId=demo-lab');
   assert.equal(summary30.meta.hasAttendanceData, true);
   assert.equal(summary30.attendance.rosterSummary.rosterCount, 3);
   assert.equal(summary30.attendance.rosterSummary.personDays, 7);
@@ -277,14 +277,28 @@ test('tutorial statistics and attendance endpoints return synthetic co-advisor a
   assert.equal(summaryLab.meta.laboratoryId, 'demo-lab');
   assert.equal(summaryLab.equipment.roomReservationCount, 0);
 
-  const reportAll = await api.request('/attendance/report');
+  // Member sees only own advisor sub-report and cannot access manager roster/events
+  const memberReport = await memberApi.request(`/attendance/report?advisor=${encodeURIComponent('示例导师乙')}`);
+  assert.equal(memberReport.isManager, false);
+  assert.equal(memberReport.scope, 'advisor');
+  assert.equal(memberReport.reportTitle, '示例导师甲 · 导师分表');
+  assert.equal(memberReport.summary.rosterCount, 2);
+  assert.equal(memberReport.advisors.length, 0);
+  for (const restricted of ['/attendance/roster', '/attendance/summary', '/attendance/events', '/attendance/imports']) {
+    await assert.rejects(memberApi.request(restricted), { status: 403 });
+  }
+
+  // Admin sees full management report and can switch advisor sub-reports
+  const adminApi = create({ role: 'admin' });
+  const reportAll = await adminApi.request('/attendance/report');
+  assert.equal(reportAll.isManager, true);
   assert.equal(reportAll.scope, 'all');
   assert.equal(reportAll.summary.rosterCount, 3);
   assert.equal(reportAll.summary.zeroCount, 1);
   assert.deepEqual(Array.from(reportAll.advisors), ['示例导师甲', '示例导师乙']);
   assert.ok(reportAll.months.length >= 1);
 
-  const reportAdv = await api.request(`/attendance/report?advisor=${encodeURIComponent('示例导师甲')}`);
+  const reportAdv = await adminApi.request(`/attendance/report?advisor=${encodeURIComponent('示例导师甲')}`);
   assert.equal(reportAdv.scope, 'advisor');
   assert.equal(reportAdv.reportTitle, '示例导师甲 · 导师分表');
   assert.equal(reportAdv.summary.rosterCount, 2);

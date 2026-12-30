@@ -2,12 +2,12 @@
 
 实验室资源平台是实验室内部的设备台账、设备/会议室预约、维修保养、采购记录和操作审计平台。
 
-- 最新代码版本：`v1.5.2`
+- 最新代码版本：`v1.6.0`
 - 推荐部署环境：Ubuntu 22.04 / 24.04 LTS，Node.js 22-24，Docker Engine + Compose
 - 推荐使用方式：校内局域网部署，不开放公网 API
 - 数据存储：单机 SQLite，生产数据与代码目录分离
 
-> `v1.5.2` 已正式发布，在 `v1.5.1` 基础上补齐应用内「使用指南」的「统计与考勤」专节、角色指南、最新导入/导出说明与常见问题，并在「边做边学」互动课堂新增统计与考勤虚拟实操课；新部署与升级固定使用 `v1.5.2` 标签。版本差异见 [版本矩阵](docs/VERSION_MATRIX.md)，Dockge 升级见 [v1.5.2 老师服务器升级与考勤导入手册](docs/TEACHER_UPGRADE_GUIDE_v1.5.2.md)。
+> `v1.6.0` 已正式发布，新增与「会议室预约」同级并列的「设备预约」独立入口，收口考勤名单与门禁记录维护权限至管理员专属，实现普通用户（老师）登录后考勤统计仅查看本人名下学生分表，升级「导入门禁记录」为「3楼门禁 / 4楼门禁」双上传框，并优化运行统计「最新 7 天 / 最新 30 天」口径标识；新部署与升级固定使用 `v1.6.0` 标签。版本差异见 [版本矩阵](docs/VERSION_MATRIX.md)，Dockge 升级见 [v1.6.0 老师服务器升级与考勤导入手册](docs/TEACHER_UPGRADE_GUIDE_v1.6.0.md)。
 
 ## Ubuntu 22.04 上用 Dockge 部署（实验室端口 5255）
 
@@ -107,7 +107,7 @@ sudo usermod -aG docker "$USER"
 ```bash
 sudo install -d -m 0755 -o "$USER" -g "$USER" /opt/cipc-labequip
 
-git clone --branch v1.5.2 --depth 1 \
+git clone --branch v1.6.0 --depth 1 \
   https://github.com/fluterain/CIPC-LabEquip-Hub-Public.git \
   /opt/cipc-labequip/current
 
@@ -365,6 +365,8 @@ pnpm check
 
 ## 版本与文档
 
+- [v1.6.0 发布说明](docs/RELEASE_NOTES_v1.6.0.md)
+- [v1.6.0 老师服务器升级与考勤导入手册](docs/TEACHER_UPGRADE_GUIDE_v1.6.0.md)
 - [v1.5.2 发布说明](docs/RELEASE_NOTES_v1.5.2.md)
 - [v1.5.2 老师服务器升级与考勤导入手册](docs/TEACHER_UPGRADE_GUIDE_v1.5.2.md)
 - [v1.5.1 发布说明](docs/RELEASE_NOTES_v1.5.1.md)

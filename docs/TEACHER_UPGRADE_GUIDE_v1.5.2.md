@@ -1,5 +1,7 @@
 # 实验室资源平台 v1.5.2 老师服务器升级与考勤导入手册
 
+> **最新版提示**：现已发布 `v1.6.0`（新增「设备预约」同级入口、考勤管理权限收口与普通老师分表隔离、3楼/4楼双框门禁导入及最新 7/30 天口径），新升级请直接参考 [v1.6.0 老师服务器升级与考勤导入手册](TEACHER_UPGRADE_GUIDE_v1.6.0.md)。
+
 适用对象：已按 Dockge 方案部署在 Ubuntu 22.04 服务器（默认目录 `/opt/stacks/cipc-labequip`，访问端口 `5255`，数据库 `/var/lib/cipc-labequip-dockge/data/production.sqlite`）的实验室服务器。
 
 > **数据安全原则**：本升级只替换 `./runtime` 中的程序代码，**不会修改** `.env`、`compose.yaml`、`nginx.conf.template` 或 `/var/lib/cipc-labequip-dockge/data/production.sqlite` 中已有的设备、预约、账号和历史记录；任何情况下都**不会用旧备份自动覆盖现行生产数据库**。

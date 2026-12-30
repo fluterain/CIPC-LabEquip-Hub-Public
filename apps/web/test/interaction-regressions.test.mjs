@@ -45,7 +45,7 @@ function harness(overrides = {}) {
     refreshAuditLogs: async () => { throw new Error("injected refresh failure"); },
     refreshReservationViews: async () => { throw new Error("injected refresh failure"); },
     renderAll() {}, renderAccessData() {}, renderProcurementRecords() {}, renderLaboratoryOptions() {}, renderMyReservations() {},
-    renderUpcoming() {}, renderFullCalendar() {}, renderStats() {}, renderNotifications() {}, renderMeetingRooms() {},
+    renderUpcoming() {}, renderFullCalendar() {}, renderStats() {}, renderNotifications() {}, renderMeetingRooms() {}, renderEquipmentBooking() {},
     renderEquipmentActivity() {}, refreshReservationOptions() {}, applyMaintenanceRecord() {}, applyRoleView() {},
     openEquipmentDetail() {}, equipmentRowAction() {}, setDrawer() {}, stopGreetingRefresh() {}, stopUpdateStatusPolling() {},
     setGuideModal() {}, updateDateLabels() {}, showPasswordChange() {}, scheduleGreetingRefresh() {},
@@ -160,6 +160,31 @@ test("jumping from cockpit to attendance report resets residual advisor, month, 
   assert.equal(h.node("#att-report-date-from").value, "2026-11-23");
   assert.equal(h.node("#att-report-date-to").value, "2026-12-22");
   assert.equal(clickedNav, true);
+});
+
+test("member jumping from cockpit to attendance lands on own advisor view and never requests manager roster/events", async () => {
+  let switchedTab = "";
+  const calls = [];
+  const h = harness({
+    currentRole: "member",
+    currentUser: { id: "u-mem", role: "member", username: "teacher01" },
+    URLSearchParams,
+    cockpitSummary: { meta: { dateFrom: "2026-12-01", dateTo: "2026-12-20" } },
+    selectedAttendanceAdvisor: "其他导师",
+    attendanceReportParams: () => new URLSearchParams({ dateFrom: "2026-12-01" }),
+    attendanceFilterParams: () => new URLSearchParams(),
+    setAttendanceTab(tab) { switchedTab = tab; },
+    apiRequest: async (path) => { calls.push(path); return {}; }
+  });
+  h.node('[data-view="attendance"]').click = () => {};
+  h.run(handlerSource("#cockpit-jump-attendance", "click"));
+  h.node("#cockpit-jump-attendance").click();
+  assert.equal(switchedTab, "advisor");
+  assert.equal(h.context.selectedAttendanceAdvisor, "");
+  h.run(functionSource("requestStatistics"));
+  await h.context.requestStatistics("attendance", "roster");
+  await h.context.requestStatistics("attendance", "events");
+  assert.deepEqual(calls, ["/attendance/report?dateFrom=2026-12-01", "/attendance/report?dateFrom=2026-12-01"]);
 });
 
 // Execute the actual DOM handlers, retaining state between the two booking paths.

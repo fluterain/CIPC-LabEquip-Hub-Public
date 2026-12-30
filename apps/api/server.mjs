@@ -346,7 +346,7 @@ export function createApp(service, {
       }
 
       if (request.method === "GET" && url.pathname === "/api/attendance/roster") {
-        requireUser(request);
+        requireUser(request, { roles: ["developer", "admin"] });
         sendJson(response, 200, {
           data: service.listAttendanceRoster({ includeInactive: url.searchParams.get("includeInactive") === "true" })
         }, corsHeaders);
@@ -354,13 +354,13 @@ export function createApp(service, {
       }
 
       if (request.method === "POST" && url.pathname === "/api/attendance/roster") {
-        const actor = requireUser(request);
+        const actor = requireUser(request, { roles: ["developer", "admin"] });
         sendJson(response, 201, { data: service.createAttendanceRosterEntry(await readJson(request), actor) }, corsHeaders);
         return;
       }
 
       if (request.method === "POST" && url.pathname === "/api/attendance/roster/import") {
-        const actor = requireUser(request);
+        const actor = requireUser(request, { roles: ["developer", "admin"] });
         const input = await readJson(request, { maxBytes: 15_000_000 });
         sendJson(response, 201, { data: service.importAttendanceRoster(input, actor) }, corsHeaders);
         return;
@@ -368,19 +368,19 @@ export function createApp(service, {
 
       const rosterMatch = url.pathname.match(/^\/api\/attendance\/roster\/([^/]+)$/);
       if (request.method === "PATCH" && rosterMatch) {
-        const actor = requireUser(request);
+        const actor = requireUser(request, { roles: ["developer", "admin"] });
         sendJson(response, 200, { data: service.updateAttendanceRosterEntry(decodeURIComponent(rosterMatch[1]), await readJson(request), actor) }, corsHeaders);
         return;
       }
 
       if (request.method === "DELETE" && rosterMatch) {
-        const actor = requireUser(request);
+        const actor = requireUser(request, { roles: ["developer", "admin"] });
         sendJson(response, 200, { data: service.deleteAttendanceRosterEntry(decodeURIComponent(rosterMatch[1]), actor) }, corsHeaders);
         return;
       }
 
       if (request.method === "GET" && url.pathname === "/api/attendance/summary") {
-        requireUser(request);
+        requireUser(request, { roles: ["developer", "admin"] });
         sendJson(response, 200, {
           data: service.getAttendanceSummary({
             dateFrom: url.searchParams.get("dateFrom") || "",
@@ -395,7 +395,7 @@ export function createApp(service, {
       }
 
       if (request.method === "GET" && url.pathname === "/api/attendance/events") {
-        requireUser(request);
+        requireUser(request, { roles: ["developer", "admin"] });
         sendJson(response, 200, {
           data: service.listAttendanceEvents(listFilters(url, {
             query: url.searchParams.get("q") || "",
@@ -408,7 +408,7 @@ export function createApp(service, {
       }
 
       if (request.method === "GET" && url.pathname === "/api/attendance/events.csv") {
-        requireUser(request);
+        requireUser(request, { roles: ["developer", "admin"] });
         const rows = service.listAttendanceEvents(listFilters(url, {
           paginated: false,
           query: url.searchParams.get("q") || "",
@@ -421,13 +421,13 @@ export function createApp(service, {
       }
 
       if (request.method === "GET" && url.pathname === "/api/attendance/imports") {
-        requireUser(request);
+        requireUser(request, { roles: ["developer", "admin"] });
         sendJson(response, 200, { data: service.listAttendanceImports() }, corsHeaders);
         return;
       }
 
       if (request.method === "POST" && url.pathname === "/api/attendance/import") {
-        const actor = requireUser(request);
+        const actor = requireUser(request, { roles: ["developer", "admin"] });
         const input = await readJson(request, { maxBytes: 15_000_000 });
         sendJson(response, 201, { data: service.importAttendance(input, actor) }, corsHeaders);
         return;
@@ -435,7 +435,7 @@ export function createApp(service, {
 
       const attendanceImportMatch = url.pathname.match(/^\/api\/attendance\/imports\/([^/]+)$/);
       if (request.method === "DELETE" && attendanceImportMatch) {
-        const actor = requireUser(request);
+        const actor = requireUser(request, { roles: ["developer", "admin"] });
         sendJson(response, 200, { data: service.deleteAttendanceImport(decodeURIComponent(attendanceImportMatch[1]), actor) }, corsHeaders);
         return;
       }

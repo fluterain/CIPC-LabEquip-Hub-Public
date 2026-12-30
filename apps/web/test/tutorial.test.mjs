@@ -231,11 +231,10 @@ test('statistics lesson is available to every role and uses real cockpit and att
   assert.equal(m.controls['nav:cockpit'], '.nav-item[data-view="cockpit"]');
   assert.equal(m.controls['range:cockpit-7d'], '[data-cockpit-range="7d"]');
   assert.equal(m.controls['jump:attendance'], '#cockpit-jump-attendance');
-  assert.equal(m.controls['tab:advisor'], '[data-attendance-tab="advisor"]');
   assert.equal(m.controls['verify:statistics'], '.att-report-summary-card');
   const state = m.createState('member');
   assert.equal(m.start(state, 'statistics').ok, true);
-  for (const action of ['nav:cockpit', 'range:cockpit-7d', 'jump:attendance', 'tab:advisor', 'verify:statistics']) {
+  for (const action of ['nav:cockpit', 'range:cockpit-7d', 'jump:attendance', 'verify:statistics']) {
     assert.equal(m.currentStep(state).action, action);
     assert.equal(m.advance(state, action, {}).ok, true);
   }

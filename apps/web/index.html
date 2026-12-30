@@ -9,7 +9,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=1.5.2" />
+    <link rel="stylesheet" href="./styles.css?v=1.6.0" />
   </head>
   <body class="auth-pending">
     <a class="skip-link" href="#main-content">跳至主内容</a>
@@ -70,9 +70,10 @@
         <nav class="nav-group">
           <span class="nav-label">日常使用</span>
           <button class="nav-item active" data-view="overview" type="button"><span class="nav-icon">⌂</span>日常工作台</button>
+          <button class="nav-item" data-view="equipment-booking" type="button"><span class="nav-icon">◇</span>设备预约</button>
+          <button class="nav-item" data-view="meeting-rooms" type="button"><span class="nav-icon">▣</span>会议室预约</button>
           <button class="nav-item" data-view="calendar" type="button"><span class="nav-icon">◷</span>预约日历</button>
           <button class="nav-item" data-view="my-reservations" type="button"><span class="nav-icon">◉</span>我的预约</button>
-          <button class="nav-item" data-view="meeting-rooms" type="button"><span class="nav-icon">▣</span>会议室预约</button>
         </nav>
 
         <nav class="nav-group secondary-nav">
@@ -148,8 +149,8 @@
                 <div class="cockpit-controls">
                   <div class="cockpit-range-group" role="group" aria-label="考勤周期">
                     <span class="cockpit-filter-label">考勤</span>
-                    <button class="cockpit-range-btn" data-cockpit-range="7d" aria-pressed="false" type="button">近 7 天</button>
-                    <button class="cockpit-range-btn active" data-cockpit-range="30d" aria-pressed="true" type="button">近 30 天</button>
+                    <button class="cockpit-range-btn" data-cockpit-range="7d" aria-pressed="false" type="button">最新 7 天</button>
+                    <button class="cockpit-range-btn active" data-cockpit-range="30d" aria-pressed="true" type="button">最新 30 天</button>
                     <button class="cockpit-range-btn" data-cockpit-range="all" aria-pressed="false" type="button">全部</button>
                   </div>
                   <label class="cockpit-select-wrap">
@@ -157,7 +158,6 @@
                       <option value="">全部实验室</option>
                     </select>
                   </label>
-                  <button class="cockpit-action-btn" id="cockpit-open-import" type="button">↑ 导入门禁表</button>
                   <button class="cockpit-ghost-btn" id="cockpit-fullscreen-toggle" type="button" aria-pressed="false">⛶ 全屏展示</button>
                 </div>
               </header>
@@ -348,17 +348,17 @@
               <div>
                 <p class="kicker">ATTENDANCE REPORT</p>
                 <h1>考勤统计 <span>✦</span></h1>
-                <p class="subtitle">按学生名单与导师分组汇总人脸认证到岗天数，同一人同一天只计 1 天；可切换「管理总表」与各「导师分表」查看并导出。</p>
+                <p class="subtitle" id="attendance-page-subtitle">按学生名单与导师分组汇总人脸认证到岗天数，同一人同一天只计 1 天；可切换「管理总表」与各「导师分表」查看并导出。</p>
               </div>
               <div class="page-heading-actions">
                 <button class="secondary-button" id="attendance-print-report" type="button">打印 / 存为 PDF</button>
-                <button class="secondary-button" id="open-roster-import" type="button">导入学生名单</button>
-                <button class="primary-button" id="open-attendance-import" type="button"><span>↑</span> 导入门禁表</button>
+                <button class="secondary-button manager-only" id="open-roster-import" type="button">导入学生名单</button>
+                <button class="primary-button manager-only" id="open-attendance-import" type="button"><span>↑</span> 导入门禁记录</button>
               </div>
             </section>
 
             <div class="attendance-tabs-bar no-print">
-              <div class="calendar-mode-switch" role="tablist" aria-label="考勤功能视图">
+              <div class="calendar-mode-switch manager-only" id="attendance-tabs-switch" role="tablist" aria-label="考勤功能视图">
                 <button class="view-toggle active" data-attendance-tab="report" role="tab" aria-selected="true" type="button">管理总表</button>
                 <button class="view-toggle" data-attendance-tab="advisor" role="tab" aria-selected="false" type="button">导师分表</button>
                 <button class="view-toggle" data-attendance-tab="roster" role="tab" aria-selected="false" type="button">学生与导师名单</button>
@@ -416,6 +416,7 @@
                 </div>
                 <div class="att-unmatched-banner" id="att-unmatched-banner" hidden></div>
                 <div class="att-unmatched-banner" id="att-no-roster-banner" hidden>当前尚未配置学生与导师名单，已暂按门禁记录中的姓名汇总。管理员可在「学生与导师名单」导入或录入名单，以启用零打卡统计与导师分表。</div>
+                <div class="att-unmatched-banner" id="att-member-unbound-banner" hidden>当前账号名下暂无关联的考勤学生。若您是课题组导师，请联系系统管理员在「学生与导师名单」中核对导师姓名与账号绑定。</div>
               </article>
 
               <article class="panel att-report-section">
@@ -446,11 +447,11 @@
                 <div class="panel-heading">
                   <div>
                     <h2>学生与导师考勤名单</h2>
-                    <p>绑定后，导师切换到「导师分表」时默认选中本人。所有登录成员均可切换分表。</p>
+                    <p>名单导入一次即永久保存在系统中，无需每月重复导入；个别人员变动可直接新增、编辑或删除，成批更新可再次导入（自动增量去重）。</p>
                   </div>
                   <div class="page-heading-actions">
-                    <button class="secondary-button" id="roster-tab-import" type="button">↑ 批量导入名单</button>
-                    <button class="primary-button" id="open-roster-form" type="button"><span>＋</span> 新增学生</button>
+                    <button class="secondary-button manager-only" id="roster-tab-import" type="button">↑ 批量导入名单</button>
+                    <button class="primary-button manager-only" id="open-roster-form" type="button"><span>＋</span> 新增学生</button>
                   </div>
                 </div>
                 <div class="directory-toolbar">
@@ -631,6 +632,34 @@
                 <article class="panel calendar-resource-detail"><header class="selected-resource-header"><div class="selected-resource-title"><span class="equipment-thumb thumb-orange" id="calendar-selected-icon">◇</span><div><p class="kicker" id="calendar-selected-type">RESOURCE SCHEDULE</p><h2 id="calendar-selected-name">选择资源查看排期</h2><span id="calendar-selected-meta">从左侧列表选择设备或会议室</span></div></div><button class="secondary-button" id="calendar-resource-reserve" type="button" disabled>预约此资源</button></header><div class="resource-week-scroll"><div class="resource-week-grid" id="resource-week-grid"></div></div></article>
               </div>
             </section>
+          </section>
+
+          <section class="workspace-view" id="equipment-booking-view">
+            <section class="page-heading">
+              <div>
+                <p class="kicker">EQUIPMENT BOOKING</p>
+                <h1>设备预约 <span>✦</span></h1>
+                <p class="subtitle">查看共享仪器实时状态与近期排期，直接发起设备预约。</p>
+              </div>
+              <div class="page-heading-actions">
+                <button class="secondary-button" id="equipment-booking-to-directory" type="button">设备台账 →</button>
+                <button class="primary-button" id="open-equipment-reservation" type="button"><span>＋</span> 新建设备预约</button>
+              </div>
+            </section>
+            <article class="panel equipment-booking-toolbar-card">
+              <div class="directory-toolbar">
+                <label class="search-box wide-search"><span>⌕</span><input id="equipment-booking-search" type="search" placeholder="搜索设备名称、资产编号、性能指标或保管人" /></label>
+                <div class="toolbar-selects">
+                  <label class="directory-select"><select id="equipment-booking-lab-filter" aria-label="按实验室筛选可预约设备"><option value="all">全部实验室</option></select></label>
+                  <div class="filter-pills" role="group" aria-label="设备预约状态筛选">
+                    <button class="filter-pill active" data-equip-booking-filter="all" aria-pressed="true" type="button">全部</button>
+                    <button class="filter-pill" data-equip-booking-filter="available" aria-pressed="false" type="button"><i class="pill-dot green"></i>可预约</button>
+                    <button class="filter-pill" data-equip-booking-filter="unavailable" aria-pressed="false" type="button"><i class="pill-dot red"></i>暂不可约</button>
+                  </div>
+                </div>
+              </div>
+            </article>
+            <section class="meeting-room-grid equipment-booking-grid" id="equipment-booking-list"></section>
           </section>
 
           <section class="workspace-view" id="meeting-rooms-view">
@@ -879,7 +908,7 @@
               <p class="guide-eyebrow">RESERVATION</p>
               <h3>设备与会议室预约</h3>
               <ol class="guide-steps compact">
-                <li><span>1</span><div><strong>发起预约</strong><p>从日常工作台、预约日历、会议室预约页或设备详情点击预约按钮。</p></div></li>
+                <li><span>1</span><div><strong>发起预约</strong><p>从左侧「设备预约」「会议室预约」、日常工作台、预约日历或设备详情点击预约按钮。</p></div></li>
                 <li><span>2</span><div><strong>选择资源</strong><p>在统一弹窗选择设备或会议室，再填写日期、开始时间、结束时间、人数与用途。</p></div></li>
                 <li><span>3</span><div><strong>处理冲突</strong><p>同一设备或会议室的时段不能重叠；会议室人数需符合预约要求。</p></div></li>
                 <li><span>4</span><div><strong>核对结果</strong><p>全局概览汇总每日预约，单项资源日历用于检查某台设备或会议室的完整排期。</p></div></li>
@@ -904,20 +933,20 @@
             <section class="guide-panel" id="guide-panel-statistics" data-guide-panel="statistics" role="tabpanel" aria-labelledby="guide-tab-statistics" hidden>
               <p class="guide-eyebrow">STATISTICS & ATTENDANCE</p>
               <h3>运行统计与考勤管理</h3>
-              <p class="guide-lead">左侧“统计分析”包含“运行统计”和“考勤统计”两个页面，面向所有已登录成员开放，用于查看实验室整体运行态势、学生到岗汇总及各导师分表。</p>
+              <p class="guide-lead">左侧“统计分析”包含“运行统计”和“考勤统计”两个页面。「运行统计」面向全员开放；「考勤统计」按角色隔离——管理员可维护名单、导入 3楼/4楼门禁记录并查看总表与全部分表，普通用户（老师）登录后仅查看本人名下学生的专属考勤分表。</p>
               <div class="guide-definition-list">
-                <div><strong>运行统计</strong><p>集中展示累计到岗人天、在册人数与覆盖率、门禁识别通过率与终端告警、可用设备、预约时长、维保与已验收采购金额，并支持点击右上角“全屏展示”用于大屏汇报。</p><span>全局总览</span></div>
-                <div><strong>考勤统计（4 个子页签）</strong><p>包含「管理总表」「导师分表」「学生与导师名单」「门禁导入与原始日志」四块，支持按月份或自定义日期筛选、导出 CSV 及打印/存为 A4 PDF。</p><span>总表与分表</span></div>
+                <div><strong>运行统计（全员可见）</strong><p>集中展示累计到岗人天、在册人数与覆盖率、门禁识别通过率与终端告警、可用设备、预约时长、维保与已验收采购金额；支持「最新 7 天 / 最新 30 天 / 全部」按最新门禁记录回溯，以及右上角「全屏展示」。</p><span>全局总览</span></div>
+                <div><strong>考勤统计（按角色展示）</strong><p>管理员与开发者可使用「管理总表」「导师分表」「学生与导师名单」「门禁导入与原始日志」4 个页签；普通用户（老师）直接进入自己名下学生的考勤分表，支持导出 CSV 与打印/存为 A4 PDF。</p><span>权限隔离</span></div>
                 <div><strong>浅色 / 深蓝切换</strong><p>页面右上角可随时在默认浅色与深蓝大屏风格之间切换，且偏好保存在当前浏览器，适用于所有页面与大屏展示。</p><span>全局样式</span></div>
               </div>
-              <h4>每月维护流程</h4>
+              <h4>管理员维护流程</h4>
               <ol class="guide-steps compact">
-                <li><span>1</span><div><strong>维护学生与导师名单</strong><p>在「考勤统计 → 学生与导师名单」点击“导入学生名单”，直接上传四列模板（学生姓名、学号、导师姓名、硕士/博士；支持 .xlsx/.csv），也可逐条新增或编辑。</p></div></li>
-                <li><span>2</span><div><strong>导入海康门禁表</strong><p>点击“导入门禁表”，直接上传海康设备导出的原样 .xlsx/.csv《事件列表》文件，无需手工删列；重复导入同一份表格会自动按流水号与时间去重。</p></div></li>
-                <li><span>3</span><div><strong>核对总表与导师分表</strong><p>「管理总表」展示全室学生到岗汇总与按月每日打卡矩阵（√ / —）；切到「导师分表」可点选任意导师查看其名下学生（含联合指导学生）。</p></div></li>
-                <li><span>4</span><div><strong>排查未匹配人员与导出</strong><p>若门禁记录中有不在名单内的姓名，页面顶部会提示未匹配名单便于补录；核对后可一键导出 CSV 或打印/存为 PDF。</p></div></li>
+                <li><span>1</span><div><strong>一次导入并维护学生名单</strong><p>在「考勤统计 → 学生与导师名单」导入四列模板（学生姓名、学号、导师姓名、硕士/博士；支持 .xlsx/.csv）。名单一次导入即永久保存，平时个别增减直接新增、编辑或删除，成批新生可再次导入自动增量更新。</p></div></li>
+                <li><span>2</span><div><strong>双框导入 3楼 / 4楼门禁记录</strong><p>点击「↑ 导入门禁记录」，在弹窗的「3楼门禁」和「4楼门禁」上传框中单选或同时拖入海康原样《事件列表》.xlsx/.csv 即可一键合并导入；系统按点位与流水号自动去重，报表按自然日合并去重。</p></div></li>
+                <li><span>3</span><div><strong>核对总表与导师分表</strong><p>「管理总表」展示全室汇总与按月每日打卡矩阵（√ / —）；切到「导师分表」可点选任意导师查看其名下学生（含联合指导学生）。普通老师账号登录则仅见自己名下学生。</p></div></li>
+                <li><span>4</span><div><strong>排查未匹配人员与导出</strong><p>管理总表顶部会自动提示未匹配门禁人员便于补录；核对后可一键导出 CSV 或打印/存为 A4 PDF。</p></div></li>
               </ol>
-              <div class="guide-note"><strong>统计口径说明</strong><p>① 仅统计姓名非空的“事件 / 人脸认证通过”记录，同一名学生同一自然日多次刷脸只计 1 天，无记录不等于缺勤；② 联合指导学生（如“导师甲/导师乙”）分别计入两位导师分表，管理总表仅计一次，切勿直接相加各分表；③ 运行统计的“近 7 天 / 近 30 天”以最新门禁日期回溯且只筛选考勤与门禁；选择单个实验室时仅统计该实验室的设备、设备预约、维保与采购，不计入共享会议室。</p></div>
+              <div class="guide-note"><strong>统计口径说明</strong><p>① 仅统计姓名非空的“事件 / 人脸认证通过”记录，同一名学生同一自然日多次刷脸（含跨 3楼/4楼门禁）只计 1 天，无记录不等于缺勤；② 联合指导学生（如“导师甲/导师乙”）分别计入两位导师分表，管理总表仅计一次，切勿直接相加各分表；③ 运行统计的「最新 7 天 / 最新 30 天」按最新门禁记录日期回溯且只筛选考勤与门禁；选择单个实验室时仅统计该实验室的设备、设备预约、维保与采购，不计入共享会议室。</p></div>
               <div class="guide-actions">
                 <button class="secondary-button guide-view-link" data-target-view="cockpit" type="button">打开运行统计</button>
                 <button class="primary-button guide-view-link" data-target-view="attendance" type="button">打开考勤统计 <span>→</span></button>
@@ -931,7 +960,7 @@
                 <div><strong>身份认证</strong><p>系统只允许管理员预先创建的账号登录，不开放自主注册。</p><span>会话登录</span></div>
                 <div><strong>首次改密</strong><p>初始密码只用于第一次登录，进入业务系统前必须创建新密码。</p><span>强制执行</span></div>
                 <div><strong>权限边界</strong><p>开发者可模拟开发者、管理员和普通用户视图；其他账号按服务端角色显示对应功能。</p><span>服务端校验</span></div>
-                <div><strong>统计与考勤开放</strong><p>运行统计、管理总表、导师分表、名单维护与门禁导入面向所有已登录成员开放；成员管理、实验室维护和操作审计仅管理员与开发者可用。</p><span>全员统一</span></div>
+                <div><strong>统计与考勤权限</strong><p>运行统计面向所有登录成员开放；考勤名单维护、3楼/4楼门禁记录导入、原始日志与管理总表仅管理员与开发者可用，普通用户（老师）仅可查看并导出本人名下学生的考勤分表。</p><span>分级管控</span></div>
               </div>
               <div class="guide-note warning"><strong>重要提醒</strong><p>系统已记录关键业务操作并提供一致性备份工具；正式资料仍需遵循实验室数据管理规范，不应只保留在单一系统中。</p></div>
               <h4>当前权限页面</h4>
@@ -961,7 +990,8 @@
                 <details><summary>可以自行注册新账号吗？</summary><p>不可以。系统不提供注册入口，账号由管理员统一创建和分配。</p></details>
                 <details><summary>系统升级页面应该怎么用？</summary><p>开发者先点击“检查更新”，阅读版本说明后点击“备份并升级”。升级期间页面可能短暂无法访问，刷新后查看任务状态即可。</p></details>
                 <details><summary>自动升级不可用时怎么办？</summary><p>进入“系统升级”页面的“手动升级”区域，复制命令交给服务器管理员执行。手动流程也会备份数据库、运行测试和检查健康状态。</p></details>
-                <details><summary>如何导入学生名单和海康门禁考勤表？</summary><p>进入“考勤统计”，点击右上角“导入学生名单”直接上传四列 .xlsx/.csv 模板，点击“导入门禁表”直接上传海康导出的原样《事件列表》.xlsx/.csv 即可，无需手工删列；重复上传同一份门禁表会自动去重。</p></details>
+                <details><summary>如何导入学生名单和 3楼 / 4楼海康门禁记录？</summary><p>仅系统管理员与开发者可导入：进入“考勤统计”，点击右上角“导入学生名单”上传四列 .xlsx/.csv 模板（一次导入永久保存，后续仅按需增删改或增量更新）；点击“导入门禁记录”可在「3楼门禁」「4楼门禁」两个上传框中单选或同时拖入海康原样《事件列表》.xlsx/.csv，系统自动按点位去重并在报表中合并去重。</p></details>
+                <details><summary>普通老师登录“考勤统计”为什么只看到自己的学生？</summary><p>为保护课题组考勤隐私，普通用户（老师）登录后服务端仅返回本人名下学生的专属考勤分表，不可查看管理总表或其他导师的学生；全室宏观指标仍可在“运行统计”页面查看。如名下暂未显示学生，请联系管理员核对名单中的导师姓名与账号绑定。</p></details>
                 <details><summary>同一天刷脸多次或有联合指导学生时怎么统计？</summary><p>系统仅统计“人脸认证通过”记录，同一名学生同一自然日多次通过只计 1 人天。导师列填写“导师甲/导师乙”等联合指导格式时，学生会同时出现在两位导师的分表中，但管理总表只计 1 次，切勿将各导师分表人数直接相加。</p></details>
                 <details><summary>为什么运行统计选择单个实验室后，会议室预约不计入？</summary><p>会议室属于全实验室共享空间，不归属于单个实验室；因此按单个实验室筛选时，仅统计该实验室的设备、设备预约、维保与采购，考勤仍按全室统计。</p></details>
                 <details><summary>浅色和深蓝风格在哪里切换？如何全屏展示？</summary><p>页面右上角可随时切换“浅色 / 深蓝”全局风格并自动记住偏好；在“运行统计”页面右上角点击“全屏展示”即可隐藏侧栏进入大屏模式，按 Esc 或点击“退出全屏”恢复。</p></details>
@@ -1015,18 +1045,32 @@
     </div>
 
     <div class="modal-backdrop" id="attendance-import-modal" aria-hidden="true" inert>
-      <section class="modal record-form-modal" role="dialog" aria-modal="true" aria-labelledby="attendance-import-title">
-        <div class="modal-header"><div><p class="kicker">ATTENDANCE IMPORT</p><h2 id="attendance-import-title">导入门禁考勤表</h2></div><button class="icon-button close-attendance-import-modal" aria-label="关闭导入弹窗" type="button">×</button></div>
+      <section class="modal record-form-modal attendance-import-dialog" role="dialog" aria-modal="true" aria-labelledby="attendance-import-title">
+        <div class="modal-header"><div><p class="kicker">ATTENDANCE IMPORT</p><h2 id="attendance-import-title">导入门禁记录</h2></div><button class="icon-button close-attendance-import-modal" aria-label="关闭导入弹窗" type="button">×</button></div>
         <form id="attendance-import-form">
-          <label>门禁点位名称<input id="attendance-import-source" type="text" maxlength="80" value="主门禁 · 1号门" placeholder="例如：主门禁 · 1号门" required /></label>
-          <div class="upload-dropzone" id="attendance-dropzone">
-            <input id="attendance-import-file" type="file" accept=".xlsx,.csv" required />
-            <div class="upload-dropzone-copy">
-              <strong>点击选择或拖拽海康门禁导出文件</strong>
-              <span id="attendance-file-meta">支持 .xlsx / .csv（最大 10 MB），自动识别《事件列表》15 列字段</span>
+          <div class="dual-upload-grid">
+            <div class="dual-upload-slot">
+              <div class="dual-upload-head"><strong>3楼门禁</strong><button class="text-button clear-door-file" data-clear-door="3f" type="button" hidden>清除</button></div>
+              <div class="upload-dropzone" id="attendance-dropzone-3f" data-door-slot="3f">
+                <input id="attendance-import-file-3f" type="file" accept=".xlsx,.csv" aria-label="选择3楼门禁记录文件" />
+                <div class="upload-dropzone-copy">
+                  <strong>点击选择或拖拽 3楼门禁记录</strong>
+                  <span id="attendance-file-meta-3f">支持海康《事件列表》.xlsx / .csv（最大 10 MB）</span>
+                </div>
+              </div>
+            </div>
+            <div class="dual-upload-slot">
+              <div class="dual-upload-head"><strong>4楼门禁</strong><button class="text-button clear-door-file" data-clear-door="4f" type="button" hidden>清除</button></div>
+              <div class="upload-dropzone" id="attendance-dropzone-4f" data-door-slot="4f">
+                <input id="attendance-import-file-4f" type="file" accept=".xlsx,.csv" aria-label="选择4楼门禁记录文件" />
+                <div class="upload-dropzone-copy">
+                  <strong>点击选择或拖拽 4楼门禁记录</strong>
+                  <span id="attendance-file-meta-4f">支持海康《事件列表》.xlsx / .csv（最大 10 MB）</span>
+                </div>
+              </div>
             </div>
           </div>
-          <div class="form-note"><span>i</span><span>系统自动按流水号与时间去重，重复上传同一份导出表不会产生重复数据；连刷去抖与测试账号过滤可在查询页实时切换。</span></div>
+          <div class="form-note"><span>i</span><span>可仅上传其中一个，也可同时选择 3楼门禁 与 4楼门禁 合并导入；系统按点位与流水号自动去重，报表按“学生+自然日”合并去重。</span></div>
           <p class="auth-error" id="attendance-import-error" role="alert" hidden></p>
           <div class="modal-actions"><button class="secondary-button close-attendance-import-modal" type="button">取消</button><button class="primary-button" type="submit">开始解析并导入 <span>→</span></button></div>
         </form>
@@ -1047,8 +1091,8 @@
       </section>
     </div>
     <div class="toast" id="toast" role="status"><span class="toast-check">✓</span><span id="toast-message"></span></div>
-    <script src="./tutorial-api.js?v=1.5.2"></script>
-    <script src="./tutorial.js?v=1.5.2"></script>
-    <script src="./app.js?v=1.5.2"></script>
+    <script src="./tutorial-api.js?v=1.6.0"></script>
+    <script src="./tutorial.js?v=1.6.0"></script>
+    <script src="./app.js?v=1.6.0"></script>
   </body>
 </html>

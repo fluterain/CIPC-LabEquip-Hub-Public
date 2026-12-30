@@ -5961,6 +5961,26 @@ body.cockpit-dark .att-advisor-chip.active {
 }
 .upload-dropzone-copy strong { display: block; font-size: 13px; color: var(--ink); }
 .upload-dropzone-copy span { display: block; margin-top: 6px; font-size: 12px; color: var(--muted); }
+.attendance-import-dialog { max-width: 620px; }
+.dual-upload-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+.dual-upload-slot { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.dual-upload-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--ink); }
+.dual-upload-head strong { font-weight: 700; }
+.dual-upload-slot .upload-dropzone { padding: 18px 12px; flex: 1; display: flex; align-items: center; justify-content: center; }
+.dual-upload-slot .upload-dropzone.has-file { border-color: var(--green-ink); background: var(--green-light); }
+body.cockpit-dark .dual-upload-slot .upload-dropzone.has-file { border-color: #34d399; background: rgba(16, 185, 129, 0.14); }
+.equipment-booking-toolbar-card { margin-bottom: 16px; }
+.equipment-booking-toolbar-card .directory-toolbar { border-bottom: 0; }
+.equipment-booking-toolbar-card .toolbar-selects { flex-wrap: wrap; }
+.equipment-booking-toolbar-card .filter-pills { flex-wrap: nowrap; }
+.equipment-booking-toolbar-card .filter-pill { white-space: nowrap; }
+.equipment-booking-metric { margin: 8px 0 0; color: var(--muted); font-size: 11px; line-height: 1.45; }
+@media (max-width: 640px) {
+  .dual-upload-grid { grid-template-columns: 1fr; }
+  .equipment-booking-toolbar-card .toolbar-selects { display: grid; grid-template-columns: 1fr; gap: 10px; }
+  .equipment-booking-toolbar-card .filter-pills { width: 100%; justify-content: space-between; }
+  .equipment-booking-toolbar-card .filter-pill { flex: 1; justify-content: center; }
+}
 
 .att-tag {
   display: inline-flex;

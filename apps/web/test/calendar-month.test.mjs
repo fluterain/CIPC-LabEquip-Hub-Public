@@ -24,16 +24,17 @@ test("calendar offers overview, month, and resource modes", () => {
 
 test("sidebar follows workflow order and separates resources from administration", () => {
   const overview = html.indexOf('data-view="overview"');
+  const equipBooking = html.indexOf('data-view="equipment-booking"');
+  const rooms = html.indexOf('data-view="meeting-rooms"');
   const calendar = html.indexOf('data-view="calendar"');
   const mine = html.indexOf('data-view="my-reservations"');
-  const rooms = html.indexOf('data-view="meeting-rooms"');
   const equipment = html.indexOf('data-view="equipment"');
   const maintenance = html.indexOf('data-view="maintenance"');
   const records = html.indexOf('data-view="records"');
   const members = html.indexOf('data-view="members"');
   const audit = html.indexOf('data-view="audit"');
-  assert.ok(overview < calendar && calendar < mine && mine < rooms);
-  assert.ok(rooms < equipment && equipment < maintenance && maintenance < records);
+  assert.ok(overview < equipBooking && equipBooking < rooms && rooms < calendar && calendar < mine);
+  assert.ok(mine < equipment && equipment < maintenance && maintenance < records);
   assert.ok(records < members && members < audit);
   assert.match(html, /<span class="nav-label">资源与业务<\/span>/);
 });

@@ -2104,7 +2104,7 @@ export function createService(database) {
       });
     },
 
-    getAttendanceReport(filters = {}, actor = null, { includeMatrix = true } = {}) {
+    getAttendanceReport(filters = {}, actor = null, { includeMatrix = true, allowFullLabSummary = false } = {}) {
       const bounds = database.prepare("SELECT MIN(event_date) AS min_date, MAX(event_date) AS max_date FROM attendance_events").get();
       const latestDate = bounds?.max_date || todayInShanghai();
       let dateFrom = optionalDate(filters.dateFrom, "开始日期");
@@ -2130,17 +2130,27 @@ export function createService(database) {
       const requestedAdvisor = String(filters.advisor || "").trim();
       const allActiveRoster = this.listAttendanceRoster({ includeInactive: false });
       const hasRoster = allActiveRoster.length > 0;
-      // Unified interface across all authenticated roles: everyone can inspect both 管理总表 and any 导师分表.
-      const isManager = true;
+      const isManager = allowFullLabSummary || !actor || ["developer", "admin"].includes(actor.role);
 
       let scope = "all";
       let advisorLabel = "";
       let scopedRoster = allActiveRoster;
+      let hasBoundStudents = allActiveRoster.length > 0;
 
-      if (requestedAdvisor) {
+      if (!isManager) {
+        // Non-manager accounts (teachers/members) are strictly locked to their own bound students.
+        scope = "advisor";
+        scopedRoster = allActiveRoster.filter((item) => rosterMatchesAdvisor(item, actor.displayName, actor.id));
+        hasBoundStudents = scopedRoster.length > 0;
+        const ownParts = scopedRoster.flatMap((item) => splitAdvisorNames(item.advisorName));
+        advisorLabel = ownParts.includes(actor.displayName)
+          ? actor.displayName
+          : (ownParts[0] || actor.displayName || actor.username || "本人");
+      } else if (requestedAdvisor) {
         scope = "advisor";
         advisorLabel = requestedAdvisor;
         scopedRoster = allActiveRoster.filter((item) => rosterMatchesAdvisor(item, requestedAdvisor));
+        hasBoundStudents = scopedRoster.length > 0;
       }
 
       const rawFacePasses = database.prepare(`
@@ -2195,8 +2205,8 @@ export function createService(database) {
             u.passCount += 1;
           }
         }
-      } else {
-        // Fallback when no roster has been configured yet: synthesize entries from named face-pass logs.
+      } else if (isManager) {
+        // Fallback when no roster has been configured yet (managers only; members never see unowned lab logs).
         const fallbackMap = new Map();
         for (const ev of rawFacePasses) {
           if (isTestAttendanceRow(ev)) continue;
@@ -2378,8 +2388,9 @@ export function createService(database) {
         scope,
         isManager,
         hasRoster,
+        hasBoundStudents,
         advisorLabel,
-        defaultAdvisor,
+        defaultAdvisor: isManager ? defaultAdvisor : advisorLabel,
         reportTitle: scope === "advisor" ? `${advisorLabel} · 导师分表` : "管理总表",
         range: {
           dateFrom,
@@ -2391,14 +2402,14 @@ export function createService(database) {
           datasetMaxDate: bounds?.max_date || "",
           availableMonths
         },
-        advisors: advisorNames,
-        allAdvisorSummaries,
+        advisors: isManager ? advisorNames : [],
+        allAdvisorSummaries: isManager ? allAdvisorSummaries : [],
         summary: { rosterCount, presentCount, zeroCount, personDays, presentRate },
         students,
         months,
         dailyPersonDays,
-        advisorBreakdown,
-        unmatchedPeople
+        advisorBreakdown: isManager ? advisorBreakdown : [],
+        unmatchedPeople: isManager ? unmatchedPeople : []
       };
     },
 
@@ -2409,12 +2420,16 @@ export function createService(database) {
       const excludeTest = filters.excludeTest !== false && filters.excludeTest !== "false";
 
       const bounds = database.prepare("SELECT MIN(event_date) AS min_date, MAX(event_date) AS max_date FROM attendance_events").get();
-      const anchorDate = bounds?.max_date || todayInShanghai();
+      const todayIso = todayInShanghai();
+      const anchorDate = bounds?.max_date || todayIso;
       const dateFrom = range === "7d" ? subtractDaysIso(anchorDate, 6) : range === "30d" ? subtractDaysIso(anchorDate, 29) : (bounds?.min_date || subtractDaysIso(anchorDate, 29));
       const dateTo = anchorDate;
+      const daysSinceLatestRecord = bounds?.max_date
+        ? Math.max(0, Math.round((Date.parse(`${todayIso}T00:00:00Z`) - Date.parse(`${bounds.max_date}T00:00:00Z`)) / 86400000))
+        : null;
 
       const attendance = this.getAttendanceSummary({ dateFrom: range === "all" ? "" : dateFrom, dateTo: range === "all" ? "" : dateTo, dedupe, excludeTest });
-      const report = this.getAttendanceReport({ dateFrom, dateTo }, actor, { includeMatrix: false });
+      const report = this.getAttendanceReport({ dateFrom, dateTo }, actor, { includeMatrix: false, allowFullLabSummary: true });
       const labs = database.prepare("SELECT * FROM laboratories ORDER BY sort_order, name").all().map(mapLaboratory);
       const selectedLab = laboratoryId ? labs.find((item) => item.id === laboratoryId) || null : null;
 
@@ -2509,6 +2524,7 @@ export function createService(database) {
           dailyTrendAvailable: report.range.dailyTrendAvailable,
           datasetMinDate: attendance.range.datasetMinDate,
           datasetMaxDate: attendance.range.datasetMaxDate,
+          daysSinceLatestRecord,
           latestImportAt: attendance.range.latestImportAt,
           generatedAt: new Date().toISOString(),
           laboratoryId: selectedLab?.id || "",

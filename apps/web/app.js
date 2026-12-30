@@ -65,17 +65,17 @@ const fetch = tutorial
 const statusClasses = { available: "status-available", maintenance: "status-maintenance", disabled: "status-disabled", retired: "status-retired" };
 const statusLabels = { available: "可用", maintenance: "维修中", disabled: "已停用", retired: "已报废" };
 const reservationStatusLabels = { approved: "未开始", in_use: "使用中", completed: "已完成", cancelled: "已取消" };
-const viewMap = { cockpit: "cockpit-view", overview: "overview-view", attendance: "attendance-view", equipment: "equipment-view", calendar: "calendar-view-page", "my-reservations": "my-reservations-view", "meeting-rooms": "meeting-rooms-view", maintenance: "maintenance-view", records: "records-view", members: "members-view", audit: "audit-view", update: "update-view" };
-const viewLabels = { cockpit: "运行统计", overview: "日常工作台", attendance: "考勤统计", equipment: "设备台账", calendar: "预约日历", "my-reservations": "我的预约", "meeting-rooms": "会议室预约", maintenance: "维修与保养", records: "采购记录", members: "成员与权限", audit: "操作审计", update: "系统升级" };
+const viewMap = { cockpit: "cockpit-view", overview: "overview-view", "equipment-booking": "equipment-booking-view", attendance: "attendance-view", equipment: "equipment-view", calendar: "calendar-view-page", "my-reservations": "my-reservations-view", "meeting-rooms": "meeting-rooms-view", maintenance: "maintenance-view", records: "records-view", members: "members-view", audit: "audit-view", update: "update-view" };
+const viewLabels = { cockpit: "运行统计", overview: "日常工作台", "equipment-booking": "设备预约", attendance: "考勤统计", equipment: "设备台账", calendar: "预约日历", "my-reservations": "我的预约", "meeting-rooms": "会议室预约", maintenance: "维修与保养", records: "采购记录", members: "成员与权限", audit: "操作审计", update: "系统升级" };
 const roleDefinitions = {
-  developer: { label: "开发者权限", avatar: "D", views: ["cockpit", "overview", "attendance", "calendar", "my-reservations", "meeting-rooms", "equipment", "maintenance", "records", "members", "audit", "update"], guideSections: ["practice", "start", "equipment", "reservation", "records", "statistics", "access", "upgrade", "faq"] },
-  admin: { label: "系统管理员", avatar: "管", views: ["cockpit", "overview", "attendance", "calendar", "my-reservations", "meeting-rooms", "equipment", "maintenance", "records", "members", "audit"], guideSections: ["practice", "start", "equipment", "reservation", "records", "statistics", "access", "faq"] },
-  member: { label: "普通用户", avatar: "用", views: ["cockpit", "overview", "attendance", "calendar", "my-reservations", "meeting-rooms", "equipment", "maintenance", "records"], guideSections: ["practice", "start", "equipment", "reservation", "records", "statistics", "faq"] }
+  developer: { label: "开发者权限", avatar: "D", views: ["cockpit", "overview", "equipment-booking", "attendance", "calendar", "my-reservations", "meeting-rooms", "equipment", "maintenance", "records", "members", "audit", "update"], guideSections: ["practice", "start", "equipment", "reservation", "records", "statistics", "access", "upgrade", "faq"] },
+  admin: { label: "系统管理员", avatar: "管", views: ["cockpit", "overview", "equipment-booking", "attendance", "calendar", "my-reservations", "meeting-rooms", "equipment", "maintenance", "records", "members", "audit"], guideSections: ["practice", "start", "equipment", "reservation", "records", "statistics", "access", "faq"] },
+  member: { label: "普通用户", avatar: "用", views: ["cockpit", "overview", "equipment-booking", "attendance", "calendar", "my-reservations", "meeting-rooms", "equipment", "maintenance", "records"], guideSections: ["practice", "start", "equipment", "reservation", "records", "statistics", "faq"] }
 };
 const roleGuideContent = {
   developer: `<p class="guide-eyebrow">DEVELOPER VIEW</p><h3>开发者工作指南</h3><p class="guide-lead">开发者负责版本发布、升级验证、权限边界检查和高风险数据操作。日常使用建议遵循“先检查、再备份、后操作”的顺序。</p><div class="guide-status-list"><div><span class="pill-dot green"></span><strong>日常巡检</strong><p>登录后查看日常工作台、运行统计与考勤数据、系统升级状态和操作审计，确认 API 与页面数据正常。</p></div><div><span class="pill-dot orange"></span><strong>模拟视图</strong><p>左下角角色切换只改变界面展示，不会改变真实服务端权限；测试完成后切回开发者视图。</p></div><div><span class="pill-dot blue"></span><strong>升级纪律</strong><p>正式发布前必须通过测试；升级前确认备份成功，升级后检查 API、Web、数据库和定时任务。</p></div></div><ol class="guide-steps"><li><span>1</span><div><strong>检查系统状态</strong><p>查看日常工作台、统计分析、操作审计和系统升级页；发现网络错误时先刷新，不要连续重复提交。</p></div></li><li><span>2</span><div><strong>验证业务变更</strong><p>新增或编辑实验室、设备、会议室、考勤名单和成员后，检查下拉选项、统计报表与审计记录是否同步。</p></div></li><li><span>3</span><div><strong>执行版本升级</strong><p>在系统升级页检查稳定版，阅读版本说明后点击升级；若升级服务不可用，使用页面提供的手动命令。</p></div></li><li><span>4</span><div><strong>保留回滚证据</strong><p>记录升级版本、时间、数据库快照和上一 release 路径；数据恢复与代码回滚分开处理。</p></div></li></ol><div class="guide-note warning"><strong>高风险操作</strong><p>强制删除设备、删除考勤导入批次、重置密码、修改成员角色和停用实验室前，先核对对象、关联记录和备份状态。</p></div><div class="guide-actions"><button class="secondary-button guide-view-link" data-target-view="update" type="button">打开系统升级</button><button class="primary-button guide-view-link" data-target-view="audit" type="button">查看操作审计 <span>→</span></button></div>`,
-  admin: `<p class="guide-eyebrow">ADMIN VIEW</p><h3>系统管理员工作指南</h3><p class="guide-lead">系统管理员负责日常资源、考勤数据与成员维护，不负责发布代码。所有修改都会写入操作审计，建议按业务流程逐项核对。</p><div class="guide-status-list"><div><span class="pill-dot green"></span><strong>资源与考勤维护</strong><p>维护实验室、空间、设备、会议室、维修保养、采购记录，以及学生与导师考勤名单和海康门禁导入。</p></div><div><span class="pill-dot blue"></span><strong>成员维护</strong><p>创建成员、分配实验室、调整普通用户与管理员角色、重置其他成员密码。</p></div><div><span class="pill-dot orange"></span><strong>变更留痕</strong><p>完成批量或重要修改后，进入操作审计确认记录已经生成。</p></div></div><ol class="guide-steps"><li><span>1</span><div><strong>先维护空间</strong><p>在实验室与空间中确认名称、编号、别名、排序和启用状态，再新增设备或成员。</p></div></li><li><span>2</span><div><strong>再维护资源与考勤</strong><p>新增设备时填写唯一资产编号；定期导入四列学生名单与海康门禁表，核对总表和导师分表。</p></div></li><li><span>3</span><div><strong>最后维护账号</strong><p>新账号使用初始密码首次登录后必须改密；临时密码只通过受控渠道交付。</p></div></li><li><span>4</span><div><strong>完成后核对</strong><p>刷新台账、统计分析、成员和日历，检查关联实验室名称与考勤数据是否正确。</p></div></li></ol><div class="guide-note warning"><strong>删除与重置</strong><p>含历史记录的设备只有在确认关联数量和备份状态后才执行强制删除；密码重置会使旧会话失效。</p></div><div class="guide-actions"><button class="secondary-button guide-view-link" data-target-view="members" type="button">维护成员与空间</button><button class="primary-button guide-view-link" data-target-view="attendance" type="button">查看考勤统计 <span>→</span></button></div>`,
-  member: `<p class="guide-eyebrow">MEMBER VIEW</p><h3>普通用户工作指南</h3><p class="guide-lead">普通用户可以查询资源、查看运行统计与考勤报表、录入业务记录和创建预约。提交前请认真核对时间、用途、实验室和设备编号。</p><div class="guide-status-list"><div><span class="pill-dot green"></span><strong>可以做什么</strong><p>查询设备与会议室，查看运行统计、管理总表与导师分表，导入名单与门禁表，新增设备、维修保养和采购记录，创建或取消自己的预约。</p></div><div><span class="pill-dot orange"></span><strong>需要联系管理员</strong><p>忘记密码、账号信息错误、实验室分配错误、资源停用和预约冲突协调。</p></div></div><ol class="guide-steps"><li><span>1</span><div><strong>登录并改密</strong><p>首次登录或密码重置后先设置新密码，离开公共电脑前点击退出。</p></div></li><li><span>2</span><div><strong>查询资源与统计</strong><p>在日常工作台查看当天安排；在设备台账检索设备；在左侧“统计分析”查看运行统计与考勤总表/导师分表。</p></div></li><li><span>3</span><div><strong>创建预约</strong><p>选择设备或会议室，填写日期、时间、人数和用途；冲突时根据提示调整时段。</p></div></li><li><span>4</span><div><strong>补全业务记录</strong><p>维修、保养和采购记录应写清日期、费用、供应商和处理说明，便于后续追溯。</p></div></li></ol><div class="guide-note"><strong>预约已生效</strong><p>提交成功后预约立即生效。预约开始前可以取消本人预约，开始后请联系管理员协调。</p></div><div class="guide-actions"><button class="secondary-button guide-view-link" data-target-view="attendance" type="button">查看考勤统计</button><button class="primary-button guide-view-link" data-target-view="calendar" type="button">查看预约日历 <span>→</span></button></div>`
+  admin: `<p class="guide-eyebrow">ADMIN VIEW</p><h3>系统管理员工作指南</h3><p class="guide-lead">系统管理员负责日常资源、考勤数据与成员维护，不负责发布代码。所有修改都会写入操作审计，建议按业务流程逐项核对。</p><div class="guide-status-list"><div><span class="pill-dot green"></span><strong>资源与考勤维护</strong><p>维护实验室、空间、设备、会议室、维修保养、采购记录，以及学生与导师考勤名单和 3楼/4楼门禁记录导入。</p></div><div><span class="pill-dot blue"></span><strong>成员维护</strong><p>创建成员、分配实验室、调整普通用户与管理员角色、重置其他成员密码。</p></div><div><span class="pill-dot orange"></span><strong>变更留痕</strong><p>完成批量或重要修改后，进入操作审计确认记录已经生成。</p></div></div><ol class="guide-steps"><li><span>1</span><div><strong>先维护空间</strong><p>在实验室与空间中确认名称、编号、别名、排序和启用状态，再新增设备或成员。</p></div></li><li><span>2</span><div><strong>再维护资源与考勤</strong><p>新增设备时填写唯一资产编号；名单一次导入永久保存，每月在「考勤统计」通过双框导入 3楼/4楼门禁记录，核对总表与各导师分表。</p></div></li><li><span>3</span><div><strong>最后维护账号</strong><p>新账号使用初始密码首次登录后必须改密；临时密码只通过受控渠道交付。</p></div></li><li><span>4</span><div><strong>完成后核对</strong><p>刷新台账、统计分析、成员和日历，检查关联实验室名称与考勤数据是否正确。</p></div></li></ol><div class="guide-note warning"><strong>删除与重置</strong><p>含历史记录的设备只有在确认关联数量和备份状态后才执行强制删除；密码重置会使旧会话失效。</p></div><div class="guide-actions"><button class="secondary-button guide-view-link" data-target-view="members" type="button">维护成员与空间</button><button class="primary-button guide-view-link" data-target-view="attendance" type="button">查看考勤统计 <span>→</span></button></div>`,
+  member: `<p class="guide-eyebrow">MEMBER VIEW</p><h3>普通用户工作指南</h3><p class="guide-lead">普通用户可以预约设备与会议室、查看运行统计与本人名下学生考勤分表、录入业务记录。提交前请认真核对时间、用途、实验室和设备编号。</p><div class="guide-status-list"><div><span class="pill-dot green"></span><strong>可以做什么</strong><p>在「设备预约」「会议室预约」发起预约，查看「运行统计」全室总览，在「考勤统计」查看并导出本人名下学生的考勤分表，新增设备、维修保养和采购记录，取消本人未开始预约。</p></div><div><span class="pill-dot orange"></span><strong>需要联系管理员</strong><p>忘记密码、账号信息错误、实验室分配、考勤名单变动或门禁记录导入、以及预约冲突协调。</p></div></div><ol class="guide-steps"><li><span>1</span><div><strong>登录并改密</strong><p>首次登录或密码重置后先设置新密码，离开公共电脑前点击退出。</p></div></li><li><span>2</span><div><strong>查询与预约资源</strong><p>在日常工作台查看当天安排；在左侧「设备预约」「会议室预约」直接选资源预约；在「设备台账」检索详细参数。</p></div></li><li><span>3</span><div><strong>查看统计与本人考勤分表</strong><p>在「运行统计」查看全室宏观运行情况；在「考勤统计」查看本人名下学生到岗汇总、逐日矩阵并导出 CSV 或 PDF。</p></div></li><li><span>4</span><div><strong>补全业务记录</strong><p>维修、保养和采购记录应写清日期、费用、供应商和处理说明，便于后续追溯。</p></div></li></ol><div class="guide-note"><strong>预约已生效</strong><p>提交成功后预约立即生效。预约开始前可以取消本人预约，开始后请联系管理员协调。</p></div><div class="guide-actions"><button class="secondary-button guide-view-link" data-target-view="equipment-booking" type="button">打开设备预约</button><button class="primary-button guide-view-link" data-target-view="attendance" type="button">查看考勤统计 <span>→</span></button></div>`
 }
 let currentDate = localDate(new Date());
 
@@ -99,6 +99,7 @@ let logoutRequest = null;
 const pendingAuthRequests = new Set();
 let greetingRefreshTimer = null;
 let activeFilter = "all";
+let activeEquipBookingFilter = "all";
 let drawerEquipment = null;
 let currentRole = "developer";
 let displayedWeekStart = startOfWeek(new Date(`${currentDate}T12:00:00`));
@@ -129,7 +130,7 @@ let activeAttendanceTab = "report";
 let selectedAttendanceAdvisor = "";
 let activeAttendanceCategory = "";
 let editingRoster = null;
-let selectedAttendanceFile = null;
+const selectedAttendanceDoorFiles = { "3f": null, "4f": null };
 let selectedRosterFile = null;
 
 const table = document.querySelector("#equipment-table");
@@ -472,6 +473,7 @@ async function cancelReservation(id, type = "equipment") {
     renderStats();
     renderNotifications();
     renderMeetingRooms();
+    renderEquipmentBooking();
     const mine = myReservations.findIndex((item) => item.id === id && myReservationType(item) === type);
     if (mine >= 0) myReservations[mine] = { ...myReservations[mine], ...cancelled };
     renderMyReservations();
@@ -1356,8 +1358,12 @@ function renderCockpit() {
   const roster = data.attendance.rosterSummary || { rosterCount: 0, presentCount: 0, zeroCount: 0, personDays: 0, presentRate: 0 };
   const eq = data.equipment;
   const rangeLabel = data.meta.dateFrom && data.meta.dateTo ? `${data.meta.dateFrom} 至 ${data.meta.dateTo}（共 ${data.meta.totalCalendarDays || 0} 天）` : "尚未导入门禁数据";
+  const staleDays = Number(data.meta.daysSinceLatestRecord);
+  const staleNote = Number.isFinite(staleDays) && staleDays > 7
+    ? ` · 数据更新至 ${data.meta.datasetMaxDate}（距今已过 ${staleDays} 天，按最新导入记录回溯）`
+    : ` · 截至最新门禁记录 ${data.meta.datasetMaxDate}`;
   document.querySelector("#cockpit-meta-subtitle").textContent = data.meta.datasetMaxDate
-    ? `全室考勤 · ${rangeLabel} · 截至最新门禁记录`
+    ? `全室考勤 · ${rangeLabel}${staleNote}`
     : "全室考勤 · 尚未导入门禁数据";
   document.querySelector("#cockpit-scope").textContent = `考勤周期只影响人员与门禁。设备、维保和采购按「${data.meta.laboratoryName}」统计，预约含未来排期，取消的不计入。${data.meta.laboratoryId ? "单个实验室不计共享会议室。" : ""}`;
   document.querySelector("#cockpit-kpi-punches").textContent = `${roster.personDays.toLocaleString("zh-CN")}`;
@@ -1430,10 +1436,11 @@ function renderCockpit() {
 
 function attendanceReportParams() {
   const params = new URLSearchParams();
+  const isManagerView = ["developer", "admin"].includes(currentRole);
   const month = document.querySelector("#att-report-month")?.value || "";
   const dateFrom = document.querySelector("#att-report-date-from")?.value || "";
   const dateTo = document.querySelector("#att-report-date-to")?.value || "";
-  const advisor = activeAttendanceTab === "advisor"
+  const advisor = isManagerView && activeAttendanceTab === "advisor"
     ? (selectedAttendanceAdvisor || document.querySelector("#att-report-advisor")?.value || "")
     : "";
   const query = document.querySelector("#att-report-search")?.value.trim() || "";
@@ -1487,30 +1494,38 @@ function renderAttendanceRoster() {
 
 function renderAttendance() {
   if (disposed || !document.querySelector("#attendance-view")) return;
-  if (activeAttendanceTab === "roster") return renderAttendanceRoster();
-  if (activeAttendanceTab === "events") return renderAttendanceEvents();
+  const isManagerView = ["developer", "admin"].includes(currentRole) && attendanceReport?.isManager !== false;
+  const subtitleEl = document.querySelector("#attendance-page-subtitle");
+  if (subtitleEl) {
+    subtitleEl.textContent = isManagerView
+      ? "按学生名单与导师分组汇总人脸认证到岗天数，同一人同一天只计 1 天；可切换「管理总表」与各「导师分表」查看并导出。"
+      : "查看本人名下学生的考勤统计分表与按月每日打卡明细（同一人同一天只计 1 天），支持按月筛选、导出 CSV 与打印存为 PDF。";
+  }
+  if (isManagerView && activeAttendanceTab === "roster") return renderAttendanceRoster();
+  if (isManagerView && activeAttendanceTab === "events") return renderAttendanceEvents();
   const report = attendanceReport;
-  const isAdvisorMode = activeAttendanceTab === "advisor";
   const pickerCard = document.querySelector("#att-advisor-picker-card");
-  if (pickerCard) pickerCard.hidden = !isAdvisorMode;
+  if (pickerCard) pickerCard.hidden = !(isManagerView && activeAttendanceTab === "advisor");
 
   if (report) {
-    const advisorSummaries = report.allAdvisorSummaries || (report.advisors || []).map((name) => ({ advisorName: name, rosterCount: 0, presentCount: 0, zeroCount: 0, personDays: 0 }));
-    if (isAdvisorMode && !selectedAttendanceAdvisor) {
+    const advisorSummaries = isManagerView
+      ? (report.allAdvisorSummaries || (report.advisors || []).map((name) => ({ advisorName: name, rosterCount: 0, presentCount: 0, zeroCount: 0, personDays: 0 })))
+      : [];
+    if (isManagerView && activeAttendanceTab === "advisor" && !selectedAttendanceAdvisor) {
       selectedAttendanceAdvisor = report.defaultAdvisor || advisorSummaries[0]?.advisorName || "";
     }
-    const activeAdv = isAdvisorMode ? (selectedAttendanceAdvisor || report.advisorLabel || "") : "";
+    const activeAdv = isManagerView && activeAttendanceTab === "advisor" ? (selectedAttendanceAdvisor || report.advisorLabel || "") : "";
 
-    document.querySelector("#att-report-title").textContent = report.reportTitle || "管理总表";
+    document.querySelector("#att-report-title").textContent = report.reportTitle || (isManagerView ? "管理总表" : "我的学生 · 导师分表");
     document.querySelector("#att-report-period").textContent = report.range.dateFrom && report.range.dateTo
       ? `${report.range.dateFrom} 至 ${report.range.dateTo}　共 ${report.range.totalCalendarDays} 天`
       : "—";
-    document.querySelector("#attendance-scope-hint").textContent = report.scope === "advisor"
-      ? `当前视图：${report.reportTitle}（共 ${report.summary.rosterCount} 名学生）`
+    document.querySelector("#attendance-scope-hint").textContent = report.scope === "advisor" || !isManagerView
+      ? `当前视图：${report.reportTitle || "导师分表"}（共 ${report.summary.rosterCount} 名学生）`
       : `当前视图：管理总表（全实验室 ${report.summary.rosterCount} 名学生）`;
 
     const exportBtn = document.querySelector("#att-report-export-csv");
-    if (exportBtn) exportBtn.textContent = report.scope === "advisor" ? "导出本分表 CSV" : "导出汇总 CSV";
+    if (exportBtn) exportBtn.textContent = report.scope === "advisor" || !isManagerView ? "导出本分表 CSV" : "导出汇总 CSV";
 
     document.querySelector("#att-stat-roster").textContent = String(report.summary.rosterCount);
     document.querySelector("#att-stat-present").textContent = String(report.summary.presentCount);
@@ -1562,7 +1577,7 @@ function renderAttendance() {
 
     const unmatchedBanner = document.querySelector("#att-unmatched-banner");
     if (unmatchedBanner) {
-      if (report.scope === "all" && report.unmatchedPeople && report.unmatchedPeople.length > 0) {
+      if (isManagerView && report.scope === "all" && report.unmatchedPeople && report.unmatchedPeople.length > 0) {
         const listText = report.unmatchedPeople.map((u) => `${u.personName}${u.employeeNo ? `（工号 ${u.employeeNo}）` : ""}`).join("、");
         unmatchedBanner.textContent = `未匹配的门禁记录未计入名单统计，请核对姓名和工号：${listText}`;
         unmatchedBanner.hidden = false;
@@ -1571,7 +1586,9 @@ function renderAttendance() {
       }
     }
     const noRosterBanner = document.querySelector("#att-no-roster-banner");
-    if (noRosterBanner) noRosterBanner.hidden = report.hasRoster;
+    if (noRosterBanner) noRosterBanner.hidden = !isManagerView || report.hasRoster;
+    const unboundBanner = document.querySelector("#att-member-unbound-banner");
+    if (unboundBanner) unboundBanner.hidden = isManagerView || report.hasBoundStudents !== false;
 
     document.querySelector("#att-report-students-body").innerHTML = report.students.length
       ? report.students.map((s) => `<tr>
@@ -1583,7 +1600,7 @@ function renderAttendance() {
         <td>${s.passCount}</td>
         <td class="att-dates-cell">${escapeHtml(s.datesDisplay)}</td>
       </tr>`).join("")
-      : `<tr><td colspan="7"><div class="empty-state compact"><strong>当前条件下暂无学生记录</strong><span>请调整日期或筛选条件，或先导入学生名单与门禁考勤表。</span></div></td></tr>`;
+      : `<tr><td colspan="7"><div class="empty-state compact"><strong>${!isManagerView && report.hasBoundStudents === false ? "当前账号名下暂无绑定学生" : "当前条件下暂无学生记录"}</strong><span>${!isManagerView && report.hasBoundStudents === false ? "若您是课题组导师，请联系管理员在“学生与导师名单”核对导师姓名与账号绑定。" : "请调整日期或筛选条件，或先导入学生名单与门禁记录。"}</span></div></td></tr>`;
 
     const monthsHost = document.querySelector("#att-report-months-host");
     if (monthsHost) {
@@ -1709,6 +1726,11 @@ async function requestStatistics(view, tab) {
     if (cockpitLabId) params.set("laboratoryId", cockpitLabId);
     return apiRequest(`/dashboard/summary?${params}`);
   }
+  const isManagerView = ["developer", "admin"].includes(currentRole);
+  if (!isManagerView) {
+    const params = attendanceReportParams();
+    return apiRequest(`/attendance/report?${params}`);
+  }
   if (tab === "roster") return apiRequest("/attendance/roster");
   if (tab !== "events") {
     const params = attendanceReportParams();
@@ -1788,6 +1810,7 @@ function renderAll() {
   if (disposed) return;
   refreshReservationOptions();
   renderEquipment();
+  renderEquipmentBooking();
   renderDirectory();
   renderUpcoming();
   renderFullCalendar();
@@ -1931,10 +1954,10 @@ function setAttendanceImportModal(open) {
   setAuthError(document.querySelector("#attendance-import-error"));
   if (!open) {
     document.querySelector("#attendance-import-form").reset();
-    selectedAttendanceFile = null;
-    document.querySelector("#attendance-file-meta").textContent = "支持 .xlsx / .csv（最大 10 MB），自动识别《事件列表》15 列字段";
+    updateSelectedDoorFile("3f", null);
+    updateSelectedDoorFile("4f", null);
   }
-  setManagedDialog(attendanceImportModal, open, "#attendance-import-source");
+  setManagedDialog(attendanceImportModal, open, "#attendance-import-file-3f");
 }
 
 function setModal(open) {
@@ -2165,10 +2188,14 @@ function applyRoleView(role, announce = false) {
 
   const activeView = document.querySelector(".nav-item.active")?.dataset.view;
   if (!definition.views.includes(activeView)) document.querySelector('[data-view="overview"]').click();
+  if (!canManageMembers && activeAttendanceTab !== "advisor") setAttendanceTab("advisor");
+  else if (canManageMembers && activeAttendanceTab === "advisor" && !selectedAttendanceAdvisor) setAttendanceTab("report");
   renderAccessData();
+  renderEquipmentBooking();
   renderUpcoming();
   renderMeetingRooms();
   updateRoleGuide();
+  if (activeView === "attendance" && currentUser) refreshStatistics();
   if (announce) showToast(`已切换为${definition.label}模拟视图`);
 }
 
@@ -2354,6 +2381,43 @@ function refreshReservationOptions() {
   document.querySelector("#open-procurement-form").disabled = !equipment.length;
 }
 
+function renderEquipmentBooking() {
+  const list = document.querySelector("#equipment-booking-list");
+  if (!list) return;
+  const query = document.querySelector("#equipment-booking-search")?.value.trim().toLowerCase() || "";
+  const labFilter = document.querySelector("#equipment-booking-lab-filter")?.value || "all";
+  const filtered = equipment.filter((item) => {
+    const matchesQuery = !query || [item.name, item.code, item.metric, item.lab, item.owner]
+      .some((value) => String(value ?? "").toLowerCase().includes(query));
+    const matchesLab = labFilter === "all" || item.lab === labFilter;
+    const isBookable = item.status === "available";
+    const matchesStatus = activeEquipBookingFilter === "all"
+      || (activeEquipBookingFilter === "available" ? isBookable : !isBookable);
+    return matchesQuery && matchesLab && matchesStatus;
+  });
+  list.innerHTML = filtered.length ? filtered.map((item) => {
+    const isAvailable = item.status === "available";
+    const upcoming = reservations
+      .filter((res) => res.equipmentId === item.id && !["cancelled", "completed"].includes(res.status) && reservationEndMs(res) > Date.now())
+      .sort((left, right) => `${left.date}${left.start}`.localeCompare(`${right.date}${right.start}`));
+    const bookingList = upcoming.length
+      ? `<div class="room-booking-list">${upcoming.slice(0, 3).map((res) => `<div class="room-booking-row"><span><strong>${escapeHtml(`${res.date.slice(5).replace("-", "月")}日 · ${res.start}-${res.end}`)}</strong><small>${escapeHtml(res.requesterName)} · ${escapeHtml(res.people)} 人 · ${reservationStatusBadge(res.status)}</small></span>${canCancelReservation({ ...res, resourceType: "equipment" }) ? `<button class="text-button equip-booking-cancel" data-reservation-id="${escapeHtml(res.id)}" type="button">取消预约</button>` : ""}</div>`).join("")}</div>`
+      : `<div class="room-booking-empty">暂无近期预约</div>`;
+    return `<article class="panel meeting-room-card${isAvailable ? "" : " inactive"}"><div class="room-card-heading"><span class="equipment-thumb ${escapeHtml(item.thumb || "thumb-orange")}">${escapeHtml(item.icon || "◇")}</span><p class="kicker">${escapeHtml(item.code)}</p><h2>${escapeHtml(item.name)}</h2><span class="status-badge ${statusClasses[item.status] || "status-available"}">${escapeHtml(item.label || statusLabels[item.status])}</span><small>${escapeHtml(item.lab)} · 保管人：${escapeHtml(item.owner)}</small><p class="equipment-booking-metric">${escapeHtml(item.metric || "—")}</p></div>${bookingList}<div class="room-card-footer"><small>当前及未来 ${upcoming.length} 项预约</small><div class="room-card-actions"><button class="text-button equip-booking-calendar" data-equipment-id="${escapeHtml(item.id)}" type="button">查看排期</button><button class="secondary-button equip-booking-reserve" data-equipment-id="${escapeHtml(item.id)}" type="button"${isAvailable ? "" : " disabled"}>预约设备</button></div></div></article>`;
+  }).join("") : `<div class="empty-state"><strong>${equipment.length ? "没有符合筛选条件的设备" : "尚未录入设备"}</strong><span>${equipment.length ? "请调整实验室、状态筛选或搜索关键词。" : "可在“设备台账”新增仪器设备后发起预约。"}</span></div>`;
+  list.querySelectorAll(".equip-booking-reserve").forEach((button) => button.addEventListener("click", () => {
+    document.querySelector("#reservation-equipment").value = button.dataset.equipmentId;
+    setModal(true);
+    setReservationKind("equipment");
+  }));
+  list.querySelectorAll(".equip-booking-calendar").forEach((button) => button.addEventListener("click", () => {
+    selectedCalendarResourceKey = `equipment:${button.dataset.equipmentId}`;
+    document.querySelector('[data-view="calendar"]').click();
+    setCalendarMode("resource");
+  }));
+  list.querySelectorAll(".equip-booking-cancel").forEach((button) => button.addEventListener("click", () => cancelReservation(button.dataset.reservationId, "equipment")));
+}
+
 function renderMeetingRooms() {
   const list = document.querySelector("#meeting-room-list");
   list.innerHTML = meetingRooms.length ? meetingRooms.map((room) => {
@@ -2386,6 +2450,12 @@ function renderLaboratoryOptions() {
   const laboratoryNames = [...new Set([...activeLaboratories.map((item) => item.name), ...equipment.map((item) => item.lab)].filter(Boolean))];
   directoryFilter.innerHTML = `<option value="all">全部实验室</option>${laboratoryNames.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("")}`;
   directoryFilter.value = laboratoryNames.includes(selectedLaboratory) ? selectedLaboratory : "all";
+  const bookingLabFilter = document.querySelector("#equipment-booking-lab-filter");
+  if (bookingLabFilter) {
+    const prevBookingLab = bookingLabFilter.value;
+    bookingLabFilter.innerHTML = `<option value="all">全部实验室</option>${laboratoryNames.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join("")}`;
+    bookingLabFilter.value = laboratoryNames.includes(prevBookingLab) ? prevBookingLab : "all";
+  }
   const cockpitLabSelect = document.querySelector("#cockpit-lab-filter");
   if (cockpitLabSelect) {
     cockpitLabSelect.innerHTML = `<option value="">全部实验室</option>${activeLaboratories.map((lab) => `<option value="${escapeHtml(lab.id)}">${escapeHtml(lab.name)}</option>`).join("")}`;
@@ -2635,6 +2705,26 @@ document.querySelectorAll("#open-reservation, #calendar-reserve").forEach((butto
   setModal(true);
 }));
 document.querySelector("#open-room-reservation").addEventListener("click", () => { reservationKind = "room"; setModal(true); });
+document.querySelector("#open-equipment-reservation")?.addEventListener("click", () => {
+  if (document.querySelector("#reservation-equipment").disabled) {
+    showToast("当前暂无可预约设备，请先在设备台账录入可用设备", "error");
+    return;
+  }
+  reservationKind = "equipment";
+  setModal(true);
+});
+document.querySelector("#equipment-booking-to-directory")?.addEventListener("click", () => document.querySelector('[data-view="equipment"]').click());
+document.querySelector("#equipment-booking-search")?.addEventListener("input", debounce(renderEquipmentBooking));
+document.querySelector("#equipment-booking-lab-filter")?.addEventListener("change", renderEquipmentBooking);
+document.querySelectorAll("[data-equip-booking-filter]").forEach((button) => button.addEventListener("click", () => {
+  activeEquipBookingFilter = button.dataset.equipBookingFilter;
+  document.querySelectorAll("[data-equip-booking-filter]").forEach((item) => {
+    const active = item === button;
+    item.classList.toggle("active", active);
+    item.setAttribute("aria-pressed", String(active));
+  });
+  renderEquipmentBooking();
+}));
 document.querySelector("#open-room-form").addEventListener("click", () => setMeetingRoomModal(true));
 document.querySelectorAll(".close-meeting-room-modal").forEach((button) => button.addEventListener("click", () => setMeetingRoomModal(false)));
 meetingRoomModal.addEventListener("click", (event) => { if (event.target === meetingRoomModal) setMeetingRoomModal(false); });
@@ -2727,6 +2817,7 @@ document.querySelector("#reservation-form").addEventListener("submit", async (ev
     renderStats();
     renderNotifications();
     renderMeetingRooms();
+    renderEquipmentBooking();
     setModal(false);
     event.target.reset();
     document.querySelector("#reservation-date").value = currentDate;
@@ -3293,7 +3384,8 @@ document.querySelector("#view-all-equipment").addEventListener("click", () => do
 document.querySelectorAll(".stats-load-status button").forEach((button) => button.addEventListener("click", () => refreshStatistics()));
 document.querySelector("#cockpit-jump-attendance")?.addEventListener("click", () => {
   if (!cockpitSummary) return;
-  setAttendanceTab("report");
+  const isManagerView = ["developer", "admin"].includes(currentRole);
+  setAttendanceTab(isManagerView ? "report" : "advisor");
   selectedAttendanceAdvisor = "";
   document.querySelector("#attendance-report-filter-form").reset();
   const monthEl = document.querySelector("#att-report-month");
@@ -3343,17 +3435,27 @@ if (cockpitStageEl && typeof browserWindow.ResizeObserver === "function") {
 }
 browserWindow.addEventListener("resize", scheduleCockpitChartResize);
 applyStatsTheme(cockpitTheme);
-document.querySelectorAll("#cockpit-open-import, #open-attendance-import").forEach((button) => button.addEventListener("click", () => setAttendanceImportModal(true)));
+document.querySelector("#open-attendance-import")?.addEventListener("click", () => setAttendanceImportModal(true));
 document.querySelectorAll(".close-attendance-import-modal").forEach((button) => button.addEventListener("click", () => setAttendanceImportModal(false)));
 attendanceImportModal?.addEventListener("click", (event) => { if (event.target === attendanceImportModal) setAttendanceImportModal(false); });
 
-function updateSelectedAttendanceFile(file) {
-  selectedAttendanceFile = file || null;
-  const meta = document.querySelector("#attendance-file-meta");
+const attendanceDoorConfigs = [
+  { key: "3f", label: "3楼门禁" },
+  { key: "4f", label: "4楼门禁" }
+];
+function updateSelectedDoorFile(slotKey, file) {
+  selectedAttendanceDoorFiles[slotKey] = file || null;
+  const meta = document.querySelector(`#attendance-file-meta-${slotKey}`);
+  const dropzone = document.querySelector(`#attendance-dropzone-${slotKey}`);
+  const clearBtn = document.querySelector(`[data-clear-door="${slotKey}"]`);
+  const input = document.querySelector(`#attendance-import-file-${slotKey}`);
+  if (!file && input) input.value = "";
+  if (dropzone) dropzone.classList.toggle("has-file", Boolean(file));
+  if (clearBtn) clearBtn.hidden = !file;
   if (!meta) return;
   meta.textContent = file
     ? `已选择：${file.name}（${(file.size / 1024).toFixed(1)} KB）`
-    : "支持 .xlsx / .csv（最大 10 MB），自动识别《事件列表》15 列字段";
+    : "支持海康《事件列表》.xlsx / .csv（最大 10 MB）";
 }
 function arrayBufferToBase64(buffer) {
   const bytes = new Uint8Array(buffer);
@@ -3364,45 +3466,67 @@ function arrayBufferToBase64(buffer) {
   }
   return browserWindow.btoa(binary);
 }
-const attendanceFileInput = document.querySelector("#attendance-import-file");
-const attendanceDropzone = document.querySelector("#attendance-dropzone");
-attendanceFileInput?.addEventListener("change", () => updateSelectedAttendanceFile(attendanceFileInput.files?.[0]));
-attendanceDropzone?.addEventListener("dragover", (event) => { event.preventDefault(); attendanceDropzone.classList.add("is-dragover"); });
-attendanceDropzone?.addEventListener("dragleave", () => attendanceDropzone.classList.remove("is-dragover"));
-attendanceDropzone?.addEventListener("drop", (event) => {
-  event.preventDefault();
-  attendanceDropzone.classList.remove("is-dragover");
-  const file = event.dataTransfer?.files?.[0];
-  if (file) updateSelectedAttendanceFile(file);
-});
+for (const door of attendanceDoorConfigs) {
+  const fileInput = document.querySelector(`#attendance-import-file-${door.key}`);
+  const dropzone = document.querySelector(`#attendance-dropzone-${door.key}`);
+  const clearBtn = document.querySelector(`[data-clear-door="${door.key}"]`);
+  fileInput?.addEventListener("change", () => updateSelectedDoorFile(door.key, fileInput.files?.[0]));
+  clearBtn?.addEventListener("click", () => updateSelectedDoorFile(door.key, null));
+  dropzone?.addEventListener("dragover", (event) => { event.preventDefault(); dropzone.classList.add("is-dragover"); });
+  dropzone?.addEventListener("dragleave", () => dropzone.classList.remove("is-dragover"));
+  dropzone?.addEventListener("drop", (event) => {
+    event.preventDefault();
+    dropzone.classList.remove("is-dragover");
+    const file = event.dataTransfer?.files?.[0];
+    if (file) updateSelectedDoorFile(door.key, file);
+  });
+}
 
 document.querySelector("#attendance-import-form")?.addEventListener("submit", async (event) => {
   event.preventDefault();
   const submit = event.submitter;
   const errorEl = document.querySelector("#attendance-import-error");
   setAuthError(errorEl);
-  const file = selectedAttendanceFile || attendanceFileInput?.files?.[0];
-  if (!file) { setAuthError(errorEl, "请先选择海康门禁 .xlsx 或 .csv 文件"); return; }
-  if (file.size > 10 * 1024 * 1024) { setAuthError(errorEl, "文件体积不能超过 10 MB"); return; }
+  const queue = attendanceDoorConfigs
+    .map((door) => ({ ...door, file: selectedAttendanceDoorFiles[door.key] || document.querySelector(`#attendance-import-file-${door.key}`)?.files?.[0] || null }))
+    .filter((entry) => Boolean(entry.file));
+  if (!queue.length) { setAuthError(errorEl, "请至少选择一个门禁记录文件（3楼门禁或4楼门禁）"); return; }
+  const oversized = queue.find((entry) => entry.file.size > 10 * 1024 * 1024);
+  if (oversized) { setAuthError(errorEl, `${oversized.label} 文件体积不能超过 10 MB`); return; }
   submit.disabled = true;
+  const succeeded = [];
+  const failed = [];
   try {
-    const contentBase64 = arrayBufferToBase64(await file.arrayBuffer());
-    const result = await apiRequest("/attendance/import", {
-      method: "POST",
-      body: JSON.stringify({
-        fileName: file.name,
-        sourceLabel: document.querySelector("#attendance-import-source").value.trim() || "主门禁 · 1号门",
-        contentBase64
-      })
-    });
-    setAttendanceImportModal(false);
-    const [refreshed] = await Promise.all([refreshStatistics({ resetEventsPage: true }), refreshAuditLogs().catch(() => {})]);
-    const rec = result.importRecord;
-    const summaryMsg = `导入成功：新增 ${rec.insertedRows} 条（跳过重复 ${rec.duplicateRows} 条），识别 ${result.uniquePeopleCount} 名成员`;
-    showToast(refreshed === false ? `${summaryMsg}；统计刷新失败，请点击页面“重试”，无需重复提交` : summaryMsg, refreshed === false ? "error" : "success");
-  } catch (error) {
-    setAuthError(errorEl, error.message || "考勤表导入失败");
-    showToast(error.message || "考勤表导入失败", "error");
+    for (const entry of queue) {
+      try {
+        const contentBase64 = arrayBufferToBase64(await entry.file.arrayBuffer());
+        const result = await apiRequest("/attendance/import", {
+          method: "POST",
+          body: JSON.stringify({ fileName: entry.file.name, sourceLabel: entry.label, contentBase64 })
+        });
+        succeeded.push({ label: entry.label, rec: result.importRecord, uniquePeopleCount: result.uniquePeopleCount });
+        updateSelectedDoorFile(entry.key, null);
+      } catch (error) {
+        failed.push({ label: entry.label, message: error.message || "导入失败" });
+      }
+    }
+    if (succeeded.length) {
+      const [refreshed] = await Promise.all([refreshStatistics({ resetEventsPage: true }), refreshAuditLogs().catch(() => {})]);
+      const parts = succeeded.map(({ label, rec }) => `${label}新增 ${rec.insertedRows} 条（跳过重复 ${rec.duplicateRows} 条）`);
+      if (failed.length) {
+        const failMsg = failed.map(({ label, message }) => `${label}失败：${message}`).join("；");
+        setAuthError(errorEl, `${parts.join("；")}；${failMsg}`);
+        showToast(`${parts.join("；")}；另有部分失败，请查看弹窗提示`, "error");
+      } else {
+        setAttendanceImportModal(false);
+        const summaryMsg = `导入成功：${parts.join("；")}`;
+        showToast(refreshed === false ? `${summaryMsg}；统计刷新失败，请点击页面“重试”，无需重复提交` : summaryMsg, refreshed === false ? "error" : "success");
+      }
+    } else {
+      const failMsg = failed.map(({ label, message }) => `${label}：${message}`).join("；");
+      setAuthError(errorEl, failMsg || "门禁记录导入失败");
+      showToast(failMsg || "门禁记录导入失败", "error");
+    }
   } finally {
     submit.disabled = false;
   }

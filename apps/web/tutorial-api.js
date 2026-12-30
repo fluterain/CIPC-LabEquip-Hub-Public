@@ -46,7 +46,7 @@
       }
       return dates;
     }
-    function buildAttendanceReport(params = {}) {
+    function buildAttendanceReport(params = {}, { allowFullLab = false } = {}) {
       let dateFrom = shiftDate(-29);
       let dateTo = todayDate;
       if (params.month && /^\d{4}-\d{2}$/.test(params.month)) {
@@ -61,7 +61,10 @@
       const dates = buildDateRange(dateFrom, dateTo);
       const dateSet = new Set(dates);
       const q = String(params.q || "").trim().toLowerCase();
-      const selectedAdvisor = params.advisor && demoAdvisors.includes(params.advisor) ? params.advisor : "";
+      const isManager = allowFullLab || ["admin", "developer"].includes(role);
+      const selectedAdvisor = !isManager
+        ? demoAdvisors[0]
+        : (params.advisor && demoAdvisors.includes(params.advisor) ? params.advisor : "");
       const summarize = (list) => {
         const rosterCount = list.length;
         const presentCount = list.filter(s => s.daysCount > 0).length;
@@ -120,19 +123,20 @@
       const availableMonths = [...new Set([datasetMinDate.slice(0, 7), todayDate.slice(0, 7)])];
       return {
         scope: selectedAdvisor ? "advisor" : "all",
-        isManager: true,
+        isManager,
         hasRoster: true,
+        hasBoundStudents: true,
         advisorLabel: selectedAdvisor,
         defaultAdvisor: demoAdvisors[0],
         reportTitle: selectedAdvisor ? `${selectedAdvisor} · 导师分表` : "管理总表",
         range: { dateFrom, dateTo, totalCalendarDays: dates.length, matrixAvailable: true, dailyTrendAvailable: true, datasetMinDate, datasetMaxDate: todayDate, availableMonths },
-        advisors: demoAdvisors,
-        allAdvisorSummaries,
+        advisors: isManager ? demoAdvisors : [],
+        allAdvisorSummaries: isManager ? allAdvisorSummaries : [],
         summary,
         students: visibleStudents.map(({ dates: _ignored, ...rest }) => rest),
         months,
         dailyPersonDays,
-        advisorBreakdown: allAdvisorSummaries,
+        advisorBreakdown: isManager ? allAdvisorSummaries : [],
         unmatchedPeople: []
       };
     }
@@ -276,7 +280,7 @@
           const range = ["7d", "30d", "all"].includes(params.range) ? params.range : "30d";
           const dateFrom = range === "7d" ? shiftDate(-6) : datasetMinDate;
           const dateTo = todayDate;
-          const report = buildAttendanceReport({ dateFrom, dateTo });
+          const report = buildAttendanceReport({ dateFrom, dateTo }, { allowFullLab: true });
           const selectedLab = params.laboratoryId ? data.laboratories.find(item => item.id === params.laboratoryId) : null;
           const scopedEquipment = selectedLab ? data.equipment.filter(e => e.laboratoryId === selectedLab.id) : data.equipment;
           const availableCount = scopedEquipment.filter(e => e.status === "available").length;
@@ -286,7 +290,7 @@
           const authFailEvents = 1;
           const passRate = rawPassEvents + authFailEvents > 0 ? Number(((rawPassEvents / (rawPassEvents + authFailEvents)) * 100).toFixed(1)) : null;
           return {
-            meta: { range, dateFrom, dateTo, totalCalendarDays: report.range.totalCalendarDays, dailyTrendAvailable: true, datasetMinDate, datasetMaxDate: todayDate, latestImportAt: now, generatedAt: now, laboratoryId: selectedLab?.id || "", laboratoryName: selectedLab?.name || "全部实验室", hasAuthAttempts: true, hasAttendanceData: true },
+            meta: { range, dateFrom, dateTo, totalCalendarDays: report.range.totalCalendarDays, dailyTrendAvailable: true, datasetMinDate, datasetMaxDate: todayDate, daysSinceLatestRecord: 0, latestImportAt: now, generatedAt: now, laboratoryId: selectedLab?.id || "", laboratoryName: selectedLab?.name || "全部实验室", hasAuthAttempts: true, hasAttendanceData: true },
             attendance: {
               scope: "all", reportTitle: "管理总表", advisorLabel: "", hasRoster: true,
               rosterSummary: report.summary, advisorBreakdown: report.advisorBreakdown, dailyPersonDays: report.dailyPersonDays,
@@ -318,20 +322,22 @@
           };
         }
         if (route === "/attendance/report") return buildAttendanceReport(params);
-        if (route === "/attendance/roster") return demoRoster.map(({ dates: _d, passesPerDay: _p, ...rest }) => rest);
+        if (route === "/attendance/roster") { manager(); return demoRoster.map(({ dates: _d, passesPerDay: _p, ...rest }) => rest); }
         if (route === "/attendance/summary") {
+          manager();
           const report = buildAttendanceReport(params);
           const rawPassEvents = report.students.reduce((sum, s) => sum + s.passCount, 0);
-          return { range: { dateFrom: report.range.dateFrom, dateTo: report.range.dateTo, datasetMinDate, datasetMaxDate: todayDate, latestImportAt: now }, options: { dedupe: true, excludeTest: true, sourceLabel: "", query: "" }, sources: ["示例主门禁 · 1号门"], totals: { rawEvents: rawPassEvents + 1, rawPassEvents, effectivePunches: report.summary.personDays, collapsedDuplicates: Math.max(0, rawPassEvents - report.summary.personDays), uniquePeople: report.summary.presentCount, activeDays: report.dailyPersonDays.filter(d => d.count > 0).length, avgDaysPerPerson: report.summary.presentCount ? Number((report.summary.personDays / report.summary.presentCount).toFixed(1)) : 0, lateNightPunches: 0, cardPassEvents: 0, exitButtonEvents: 0, authFailEvents: 1, deviceAlertEvents: 0, passRate: 92.3, workInCount: rawPassEvents, workOutCount: 0, undefinedStateCount: 0 }, dailyTrend: [], hourlyDistribution: [], timeBands: [], personSummary: [], dailyPersonDetails: [], deviceHealth: { alertBreakdown: [], recentAlerts: [] } };
+          return { range: { dateFrom: report.range.dateFrom, dateTo: report.range.dateTo, datasetMinDate, datasetMaxDate: todayDate, latestImportAt: now }, options: { dedupe: true, excludeTest: true, sourceLabel: "", query: "" }, sources: ["3楼门禁", "4楼门禁"], totals: { rawEvents: rawPassEvents + 1, rawPassEvents, effectivePunches: report.summary.personDays, collapsedDuplicates: Math.max(0, rawPassEvents - report.summary.personDays), uniquePeople: report.summary.presentCount, activeDays: report.dailyPersonDays.filter(d => d.count > 0).length, avgDaysPerPerson: report.summary.presentCount ? Number((report.summary.personDays / report.summary.presentCount).toFixed(1)) : 0, lateNightPunches: 0, cardPassEvents: 0, exitButtonEvents: 0, authFailEvents: 1, deviceAlertEvents: 0, passRate: 92.3, workInCount: rawPassEvents, workOutCount: 0, undefinedStateCount: 0 }, dailyTrend: [], hourlyDistribution: [], timeBands: [], personSummary: [], dailyPersonDetails: [], deviceHealth: { alertBreakdown: [], recentAlerts: [] } };
         }
         if (route === "/attendance/events") {
+          manager();
           const items = [
-            { id: "demo-ev-1", eventTime: `${todayDate} 09:05:12`, personName: "示例同学甲", employeeNo: "1001", cardNo: "", majorType: "事件", minorType: "人脸认证通过", category: "attendance_pass", attendanceState: "上班", sourceLabel: "示例主门禁 · 1号门" },
-            { id: "demo-ev-2", eventTime: `${todayDate} 09:18:40`, personName: "示例同学乙", employeeNo: "1002", cardNo: "", majorType: "事件", minorType: "人脸认证通过", category: "attendance_pass", attendanceState: "上班", sourceLabel: "示例主门禁 · 1号门" }
+            { id: "demo-ev-1", eventTime: `${todayDate} 09:05:12`, personName: "示例同学甲", employeeNo: "1001", cardNo: "", majorType: "事件", minorType: "人脸认证通过", category: "attendance_pass", attendanceState: "上班", sourceLabel: "3楼门禁" },
+            { id: "demo-ev-2", eventTime: `${todayDate} 09:18:40`, personName: "示例同学乙", employeeNo: "1002", cardNo: "", majorType: "事件", minorType: "人脸认证通过", category: "attendance_pass", attendanceState: "上班", sourceLabel: "4楼门禁" }
           ];
           return { items, pagination: { page: 1, pageSize: 20, total: items.length, totalPages: 1 } };
         }
-        if (route === "/attendance/imports") return [{ id: "demo-imp-1", fileName: "示例门禁记录.xlsx", sourceLabel: "示例主门禁 · 1号门", insertedRows: 12, duplicateRows: 0, dateFrom: datasetMinDate, dateTo: todayDate, uploadedByName: "演示老师", createdAt: now }];
+        if (route === "/attendance/imports") { manager(); return [{ id: "demo-imp-1", fileName: "示例3楼门禁记录.xlsx", sourceLabel: "3楼门禁", insertedRows: 12, duplicateRows: 0, dateFrom: datasetMinDate, dateTo: todayDate, uploadedByName: "演示老师", createdAt: now }]; }
       }
       if (method === "POST") {
         if (route === "/equipment") return addEquipment(input);
