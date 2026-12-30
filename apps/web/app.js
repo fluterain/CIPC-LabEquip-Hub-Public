@@ -102,6 +102,11 @@ let activeFilter = "all";
 let activeEquipBookingFilter = "all";
 let drawerEquipment = null;
 let currentRole = "developer";
+let managerDataLoadedRole = null;
+let applicationDataLoadId = 0;
+let updateStatusEpoch = 0;
+let updateStatusInFlight = false;
+let updateStatusInFlightToken = null;
 let displayedWeekStart = startOfWeek(new Date(`${currentDate}T12:00:00`));
 let displayedMonth = new Date(new Date(`${currentDate}T12:00:00`).getFullYear(), new Date(`${currentDate}T12:00:00`).getMonth(), 1, 12);
 let selectedMonthDate = currentDate;
@@ -130,8 +135,24 @@ let activeAttendanceTab = "report";
 let selectedAttendanceAdvisor = "";
 let activeAttendanceCategory = "";
 let editingRoster = null;
+let editingRosterInitial = null;
+const attendanceDoorConfigs = [
+  { key: "3f", label: "3楼门禁" },
+  { key: "4f", label: "4楼门禁" }
+];
 const selectedAttendanceDoorFiles = { "3f": null, "4f": null };
 let selectedRosterFile = null;
+let attendanceUploadTaskId = 0;
+let attendanceUploadAbort = null;
+let attendanceUploadInFlight = false;
+let rosterUploadTaskId = 0;
+let rosterUploadAbort = null;
+let rosterUploadInFlight = false;
+let auditRequestId = 0;
+let reservationRefreshId = 0;
+let resetPasswordRequestId = 0;
+let reservationStatusTimer = null;
+const buttonLockOwners = new WeakMap();
 
 const table = document.querySelector("#equipment-table");
 const searchInput = document.querySelector("#equipment-search");
@@ -226,6 +247,30 @@ function updatePageGreeting(date = new Date()) {
   document.querySelector("#page-title").innerHTML = `${greetingForHour(date.getHours())}，${escapeHtml(currentUser.displayName)} <span>✦</span>`;
 }
 
+function stopReservationStatusRefresh() {
+  if (reservationStatusTimer === null) return;
+  window.clearInterval(reservationStatusTimer);
+  reservationStatusTimer = null;
+}
+
+function startReservationStatusRefresh() {
+  if (disposed || tutorial) return;
+  stopReservationStatusRefresh();
+  reservationStatusTimer = window.setInterval(() => {
+    if (disposed || !currentUser || logoutPending) return;
+    renderUpcoming();
+    renderStats();
+    renderNotifications();
+    renderEquipmentBooking();
+    renderMeetingRooms();
+    renderMyReservations();
+    renderFullCalendar();
+    if (drawerEquipment && drawer?.classList.contains("open")) {
+      renderEquipmentActivity(drawerEquipment.id);
+    }
+  }, 60_000);
+}
+
 function stopGreetingRefresh() {
   if (greetingRefreshTimer === null) return;
   window.clearTimeout(greetingRefreshTimer);
@@ -291,8 +336,46 @@ async function apiRequest(path, options = {}) {
   finally { pendingAuthRequests.delete(request); }
 }
 
+function lockActionButton(button) {
+  if (!button) return null;
+  const token = Symbol("button-lock");
+  buttonLockOwners.set(button, token);
+  button.disabled = true;
+  return token;
+}
+
+function unlockActionButton(button, token, forceDisabled = false) {
+  if (!button || button.isConnected === false) return;
+  if (token && buttonLockOwners.get(button) !== token) return;
+  buttonLockOwners.delete(button);
+  button.disabled = Boolean(forceDisabled);
+}
+
+function releaseActionButton(button) {
+  if (!button) return;
+  buttonLockOwners.delete(button);
+  button.disabled = false;
+}
+
+function captureSessionContext(requireManager = false) {
+  return {
+    epoch: authEpoch,
+    userId: currentUser?.id || null,
+    requireManager
+  };
+}
+
+function isSessionCurrent(ctx) {
+  if (disposed || logoutPending || !currentUser) return false;
+  if (ctx.epoch !== authEpoch || !ctx.userId || currentUser.id !== ctx.userId) return false;
+  if (ctx.requireManager && !["developer", "admin"].includes(currentRole)) return false;
+  return true;
+}
+
 async function performApiRequest(path, options = {}) {
   if (disposed) throw new DOMException("Application disposed", "AbortError");
+  const requestEpoch = authEpoch;
+  const requestUserId = currentUser?.id || null;
   if (tutorial) {
     const data = await requestAdapter(path, options);
     if (disposed) throw new DOMException("Application disposed", "AbortError");
@@ -312,6 +395,12 @@ async function performApiRequest(path, options = {}) {
     if (error?.name === "AbortError") throw new Error("请求已取消");
     throw new Error("网络连接异常，请稍后重试");
   }
+  if (response.status === 413) {
+    const error = new Error("上传文件体积超出服务器限制（当前最大支持 10 MB），请确认文件大小或检查反向代理上传限制");
+    error.code = "PAYLOAD_TOO_LARGE";
+    error.status = 413;
+    throw error;
+  }
   const contentType = response.headers.get("content-type") || "";
   if (!contentType.includes("application/json")) throw new Error("服务器返回异常响应，请稍后重试");
   let payload;
@@ -321,8 +410,23 @@ async function performApiRequest(path, options = {}) {
     throw new Error("服务器返回异常响应，请稍后重试");
   }
   if (!response.ok) {
+    const errorCode = payload.error?.code;
+    const isSessionAuthFailure = path === "/auth/change-password"
+      ? ["SESSION_EXPIRED", "AUTH_REQUIRED"].includes(errorCode)
+      : !["/auth/login", "/auth/me", "/auth/logout"].includes(path);
+    if (
+      response.status === 401 &&
+      currentUser &&
+      !logoutPending &&
+      requestEpoch === authEpoch &&
+      requestUserId &&
+      currentUser.id === requestUserId &&
+      isSessionAuthFailure
+    ) {
+      if (typeof showLogin === "function") showLogin("登录会话已失效，请重新登录");
+    }
     const error = new Error(payload.error?.message || "请求处理失败");
-    error.code = payload.error?.code;
+    error.code = errorCode;
     error.status = response.status;
     error.details = payload.error?.details;
     throw error;
@@ -423,7 +527,7 @@ function todaySchedule(now = Date.now()) {
 function renderUpcoming() {
   const todayReservations = todaySchedule().remaining;
   document.querySelector("#upcoming-list").innerHTML = todayReservations.length
-    ? todayReservations.map((item) => `<div class="upcoming-item"><div class="upcoming-time"><strong>${escapeHtml(item.start)}</strong>${escapeHtml(item.end)}</div><div class="upcoming-line"></div><div class="upcoming-info"><strong>${escapeHtml(item.resourceName)}</strong><span>${escapeHtml(item.requesterName)} · ${escapeHtml(item.resourceTypeLabel)} · ${reservationStatusBadge(item.status)}</span></div>${canCancelReservation(item) ? `<button class="text-button cancel-reservation" data-reservation-id="${escapeHtml(item.id)}" data-reservation-type="${item.resourceType}" type="button">取消预约</button>` : ""}</div>`).join("")
+    ? todayReservations.map((item) => `<div class="upcoming-item"><div class="upcoming-time"><strong>${escapeHtml(item.start)}</strong>${escapeHtml(item.end)}</div><div class="upcoming-line"></div><div class="upcoming-info"><strong>${escapeHtml(item.resourceName)}</strong><span>${escapeHtml(item.requesterName)} · ${escapeHtml(item.resourceTypeLabel)} · ${reservationStatusBadge(effectiveReservationStatus(item))}</span></div>${canCancelReservation(item) ? `<button class="text-button cancel-reservation" data-reservation-id="${escapeHtml(item.id)}" data-reservation-type="${item.resourceType}" type="button">取消预约</button>` : ""}</div>`).join("")
     : `<div class="upcoming-empty"><span aria-hidden="true">◷</span><strong>今天没有未结束的预约</strong><small>新预约提交后会显示在这里</small></div>`;
   document.querySelectorAll(".cancel-reservation").forEach((button) => button.addEventListener("click", () => cancelReservation(button.dataset.reservationId, button.dataset.reservationType)));
 }
@@ -435,9 +539,24 @@ function allReservations() {
   ];
 }
 
+function reservationStartMs(reservation) {
+  const parsed = Date.parse(reservation.startAt || `${reservation.date}T${reservation.start}:00+08:00`);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function effectiveReservationStatus(reservation, now = Date.now()) {
+  if (!reservation || ["cancelled", "completed"].includes(reservation.status)) return reservation?.status || "approved";
+  const start = reservationStartMs(reservation);
+  const end = reservationEndMs(reservation);
+  if (end && end <= now) return "completed";
+  if (start && start <= now) return "in_use";
+  return reservation.status;
+}
+
 function canCancelReservation(reservation) {
   const canManage = currentRole === "developer" || reservation.requesterUserId === currentUser?.id;
-  return canManage && reservation.status === "approved" && reservationEndMs(reservation) > Date.now();
+  const liveStatus = effectiveReservationStatus(reservation);
+  return canManage && liveStatus === "approved" && reservationStartMs(reservation) > Date.now();
 }
 
 function reservationStatusBadge(status) {
@@ -460,11 +579,13 @@ function formatUpdatedAt(value) {
 }
 
 async function cancelReservation(id, type = "equipment") {
+  const ctx = captureSessionContext();
   const button = document.querySelector(`[data-reservation-id="${CSS.escape(id)}"]`);
-  if (button) button.disabled = true;
+  const btnToken = lockActionButton(button);
   try {
     const path = type === "room" ? `/room-reservations/${encodeURIComponent(id)}/cancel` : `/reservations/${encodeURIComponent(id)}/cancel`;
     const cancelled = await apiRequest(path, { method: "PATCH" });
+    if (!isSessionCurrent(ctx)) return;
     const collection = type === "room" ? roomReservations : reservations;
     const index = collection.findIndex((item) => item.id === id);
     if (index >= 0) collection[index] = cancelled;
@@ -474,14 +595,16 @@ async function cancelReservation(id, type = "equipment") {
     renderNotifications();
     renderMeetingRooms();
     renderEquipmentBooking();
+    if (drawerEquipment?.id && type === "equipment") renderEquipmentActivity(drawerEquipment.id);
     const mine = myReservations.findIndex((item) => item.id === id && myReservationType(item) === type);
     if (mine >= 0) myReservations[mine] = { ...myReservations[mine], ...cancelled };
     renderMyReservations();
     await refreshAfterMutation("预约已取消", refreshReservationViews);
   } catch (error) {
+    if (!isSessionCurrent(ctx)) return;
     showToast(error.message || "取消预约失败", "error");
   } finally {
-    if (button && button.isConnected) button.disabled = false;
+    unlockActionButton(button, btnToken);
   }
 }
 
@@ -498,15 +621,16 @@ function renderMyReservations() {
   const summary = document.querySelector("#my-reservations-summary");
   if (!list || !summary) return;
   const filtered = myReservations
-    .filter((item) => activeMyReservationFilter === "all" || item.status === activeMyReservationFilter)
+    .filter((item) => activeMyReservationFilter === "all" || effectiveReservationStatus(item) === activeMyReservationFilter)
     .sort((left, right) => `${right.date || ""}${right.start || ""}`.localeCompare(`${left.date || ""}${left.start || ""}`));
   summary.textContent = myReservations.length ? `共 ${myReservations.length} 项预约，显示 ${filtered.length} 项` : "当前没有预约记录";
   list.innerHTML = filtered.length
     ? filtered.map((item) => {
       const type = myReservationType(item);
       const typeLabel = type === "room" ? "会议室" : "设备";
+      const liveStatus = effectiveReservationStatus(item);
       const canCancel = canCancelReservation({ ...item, resourceType: type });
-      return `<article class="my-reservation-row"><div class="my-reservation-date"><strong>${escapeHtml(item.date || "日期未知")}</strong><span>${escapeHtml(`${item.start || "--:--"} - ${item.end || "--:--"}`)}</span></div><div class="my-reservation-main"><span class="my-reservation-type">${escapeHtml(typeLabel)}</span><strong>${escapeHtml(item.resourceName || "未命名资源")}</strong><small>${escapeHtml(item.resourceCode || "无编号")} · ${escapeHtml(item.people || 1)} 人 · ${escapeHtml(item.purpose || "未填写用途")}</small></div><div class="my-reservation-status">${reservationStatusBadge(item.status)}</div><div class="my-reservation-actions"><button class="text-button" data-my-reservation-calendar="${escapeHtml(myReservationResourceKey(item))}" data-my-reservation-date="${escapeHtml(item.date || "")}" type="button">查看日历</button>${canCancel ? `<button class="text-button my-reservation-cancel" data-reservation-id="${escapeHtml(item.id)}" data-reservation-type="${escapeHtml(type)}" type="button">取消预约</button>` : ""}</div></article>`;
+      return `<article class="my-reservation-row"><div class="my-reservation-date"><strong>${escapeHtml(item.date || "日期未知")}</strong><span>${escapeHtml(`${item.start || "--:--"} - ${item.end || "--:--"}`)}</span></div><div class="my-reservation-main"><span class="my-reservation-type">${escapeHtml(typeLabel)}</span><strong>${escapeHtml(item.resourceName || "未命名资源")}</strong><small>${escapeHtml(item.resourceCode || "无编号")} · ${escapeHtml(item.people || 1)} 人 · ${escapeHtml(item.purpose || "未填写用途")}</small></div><div class="my-reservation-status">${reservationStatusBadge(liveStatus)}</div><div class="my-reservation-actions"><button class="text-button" data-my-reservation-calendar="${escapeHtml(myReservationResourceKey(item))}" data-my-reservation-date="${escapeHtml(item.date || "")}" type="button">查看日历</button>${canCancel ? `<button class="text-button my-reservation-cancel" data-reservation-id="${escapeHtml(item.id)}" data-reservation-type="${escapeHtml(type)}" type="button">取消预约</button>` : ""}</div></article>`;
     }).join("")
     : `<div class="empty-state"><strong>没有匹配的预约</strong><span>调整状态筛选，或从设备、会议室页面创建预约。</span></div>`;
   list.querySelectorAll("[data-my-reservation-calendar]").forEach((button) => button.addEventListener("click", () => {
@@ -572,6 +696,11 @@ function renderAuditLogs() {
   const list = document.querySelector("#audit-log-list");
   const summary = document.querySelector("#audit-summary");
   if (!list || !summary) return;
+  if (!["developer", "admin"].includes(currentRole)) {
+    summary.textContent = "";
+    list.innerHTML = "";
+    return;
+  }
   summary.textContent = auditPagination.total ? `共 ${auditPagination.total} 条关键操作记录，当前显示 ${auditLogs.length} 条` : "暂无可显示的操作记录";
   list.innerHTML = auditLogs.length
     ? auditLogs.map((item) => {
@@ -597,24 +726,61 @@ function auditSearchParams({ includePage = true } = {}) {
 
 // A committed write is never reported as a failed save because a derived view failed to reload.
 async function refreshAfterMutation(successMessage, refresh = refreshAuditLogs) {
+  const ctx = captureSessionContext();
   try {
     await refresh();
+    if (!isSessionCurrent(ctx)) return;
     showToast(successMessage);
   } catch (error) {
+    if (!isSessionCurrent(ctx)) return;
     showToast(`${successMessage}；关联数据刷新失败，请刷新页面：${error.message || "请稍后重试"}`, "error");
   }
 }
 
 async function refreshReservationViews() {
-  myReservations = await apiRequest("/my-reservations");
+  const epoch = authEpoch;
+  const reqId = ++reservationRefreshId;
+  const expectedUserId = currentUser?.id;
+  const [nextReservations, nextRoomReservations, nextMyReservations] = await Promise.all([
+    apiRequest("/reservations"),
+    apiRequest("/room-reservations"),
+    apiRequest("/my-reservations")
+  ]);
+  if (disposed || logoutPending || epoch !== authEpoch || reqId !== reservationRefreshId || !currentUser || currentUser.id !== expectedUserId) {
+    return;
+  }
+  reservations = nextReservations;
+  roomReservations = nextRoomReservations;
+  myReservations = nextMyReservations;
+  renderUpcoming();
+  renderFullCalendar();
+  renderStats();
+  renderNotifications();
+  renderEquipmentBooking();
+  renderMeetingRooms();
   renderMyReservations();
   await refreshAuditLogs();
 }
 
 async function refreshAuditLogs() {
   const actualRole = currentUser?.role;
-  if (actualRole === "developer" || actualRole === "admin") {
+  if ((actualRole === "developer" || actualRole === "admin") && ["developer", "admin"].includes(currentRole)) {
+    const epoch = authEpoch;
+    const reqId = ++auditRequestId;
+    const expectedUserId = currentUser?.id;
     const result = await apiRequest(`/audit-logs?${auditSearchParams()}`);
+    if (
+      disposed ||
+      logoutPending ||
+      epoch !== authEpoch ||
+      reqId !== auditRequestId ||
+      !currentUser ||
+      currentUser.id !== expectedUserId ||
+      !["developer", "admin"].includes(currentUser.role) ||
+      !["developer", "admin"].includes(currentRole)
+    ) {
+      return;
+    }
     auditLogs = result.items;
     auditPagination = result.pagination;
     renderAuditLogs();
@@ -749,7 +915,7 @@ function renderMonthCalendar() {
   const reserveButton = document.querySelector("#calendar-month-reserve");
   reserveButton.disabled = selectedMonthDate < currentDate;
   document.querySelector("#calendar-month-detail-list").innerHTML = selectedItems.length
-    ? selectedItems.map((item) => `<button class="month-detail-item" data-month-calendar-resource="${escapeHtml(calendarReservationKey(item))}" data-month-calendar-event-date="${escapeHtml(item.date)}" type="button"><span class="month-detail-time"><strong>${escapeHtml(item.start)}</strong><small>${escapeHtml(item.end)}</small></span><span class="month-detail-content"><span class="month-detail-type ${item.resourceType === "room" ? "room" : "equipment"}">${escapeHtml(item.resourceTypeLabel)}</span><strong>${escapeHtml(item.resourceName)}</strong><small>${escapeHtml(item.requesterName)} · ${escapeHtml(item.people || 1)} 人</small><p>${escapeHtml(item.purpose || "未填写用途")}</p></span><span class="month-detail-status">${reservationStatusBadge(item.status)}<i>查看资源 ›</i></span></button>`).join("")
+    ? selectedItems.map((item) => `<button class="month-detail-item" data-month-calendar-resource="${escapeHtml(calendarReservationKey(item))}" data-month-calendar-event-date="${escapeHtml(item.date)}" type="button"><span class="month-detail-time"><strong>${escapeHtml(item.start)}</strong><small>${escapeHtml(item.end)}</small></span><span class="month-detail-content"><span class="month-detail-type ${item.resourceType === "room" ? "room" : "equipment"}">${escapeHtml(item.resourceTypeLabel)}</span><strong>${escapeHtml(item.resourceName)}</strong><small>${escapeHtml(item.requesterName)} · ${escapeHtml(item.people || 1)} 人</small><p>${escapeHtml(item.purpose || "未填写用途")}</p></span><span class="month-detail-status">${reservationStatusBadge(effectiveReservationStatus(item))}<i>查看资源 ›</i></span></button>`).join("")
     : `<div class="month-detail-empty"><span aria-hidden="true">○</span><strong>当天没有安排</strong><small>${selectedMonthDate < currentDate ? "该日期已经结束" : "可使用右上角按钮创建预约"}</small></div>`;
 }
 
@@ -783,7 +949,10 @@ function renderCalendarOverview(items) {
     const expanded = expandedCalendarDate === dateValue;
     const visible = expanded ? itemsForDay : itemsForDay.slice(0, 3);
     const entries = visible.length
-      ? visible.map((item) => `<button class="calendar-overview-booking ${item.resourceType === "room" ? "room-booking" : "equipment-booking"}" data-calendar-resource-key="${escapeHtml(calendarReservationKey(item))}" type="button"><time>${escapeHtml(item.start)}-${escapeHtml(item.end)}</time><strong>${escapeHtml(item.resourceName)}</strong><small>${escapeHtml(item.requesterName)} · ${escapeHtml(item.resourceTypeLabel)} · ${escapeHtml(reservationStatusLabels[item.status] || item.status)}</small></button>`).join("")
+      ? visible.map((item) => {
+        const liveStatus = effectiveReservationStatus(item);
+        return `<button class="calendar-overview-booking ${item.resourceType === "room" ? "room-booking" : "equipment-booking"}" data-calendar-resource-key="${escapeHtml(calendarReservationKey(item))}" type="button"><time>${escapeHtml(item.start)}-${escapeHtml(item.end)}</time><strong>${escapeHtml(item.resourceName)}</strong><small>${escapeHtml(item.requesterName)} · ${escapeHtml(item.resourceTypeLabel)} · ${escapeHtml(reservationStatusLabels[liveStatus] || liveStatus)}</small></button>`;
+      }).join("")
       : `<div class="calendar-overview-empty"><span>暂无预约</span><small>查看单项资源状态</small></div>`;
     const remaining = itemsForDay.length - visible.length;
     const expandButton = itemsForDay.length > 3
@@ -836,7 +1005,7 @@ function renderResourceCalendar(resources, items) {
       const warning = resourceUnavailable(resource)
         ? `<div class="resource-maintenance-warning"><strong>${escapeHtml(resource.label || statusLabels[resource.status])}</strong><span>${dayItems.length} 项既有预约需要协调</span></div>`
         : "";
-      body = `${warning}${dayItems.map((item) => `<article class="resource-booking-block ${resource.type === "room" ? "room-booking" : "equipment-booking"}"><time>${escapeHtml(item.start)}-${escapeHtml(item.end)} ${reservationStatusBadge(item.status)}</time><strong>${escapeHtml(item.requesterName)}</strong><small>${escapeHtml(item.purpose)}</small></article>`).join("")}`;
+      body = `${warning}${dayItems.map((item) => `<article class="resource-booking-block ${resource.type === "room" ? "room-booking" : "equipment-booking"}"><time>${escapeHtml(item.start)}-${escapeHtml(item.end)} ${reservationStatusBadge(effectiveReservationStatus(item))}</time><strong>${escapeHtml(item.requesterName)}</strong><small>${escapeHtml(item.purpose)}</small></article>`).join("")}`;
     } else if (resourceUnavailable(resource)) {
       body = `<div class="resource-day-empty blocked"><strong>暂停预约</strong><span>${escapeHtml(resource.label || statusLabels[resource.status])}</span></div>`;
     } else if (dateValue < currentDate) {
@@ -991,18 +1160,21 @@ function applyMaintenanceRecord(record, { prepend = false } = {}) {
 }
 
 async function updateMaintenanceRecordStatus(select) {
+  const ctx = captureSessionContext();
   const previous = maintenanceRecords.find((item) => item.id === select.dataset.maintenanceRecordId)?.status;
-  select.disabled = true;
+  const btnToken = lockActionButton(select);
   try {
     const record = await apiRequest(`/maintenance-records/${encodeURIComponent(select.dataset.maintenanceRecordId)}`, {
       method: "PATCH",
       body: JSON.stringify({ status: select.value })
     });
+    if (!isSessionCurrent(ctx)) return;
     applyMaintenanceRecord(record);
     await refreshAfterMutation(`维修保养状态已更新为${maintenanceStatusLabel(record.status)}`);
   } catch (error) {
+    if (!isSessionCurrent(ctx)) return;
     select.value = previous || "open";
-    select.disabled = false;
+    unlockActionButton(select, btnToken);
     showToast(error.message || "维修保养状态更新失败", "error");
   }
 }
@@ -1027,21 +1199,24 @@ function renderProcurementRecords() {
 }
 
 async function updateProcurementRecordStatus(select) {
+  const ctx = captureSessionContext();
   const recordIndex = procurementRecords.findIndex((item) => item.id === select.dataset.procurementRecordId);
   const previous = procurementRecords[recordIndex]?.status;
-  select.disabled = true;
+  const btnToken = lockActionButton(select);
   try {
     const record = await apiRequest(`/procurement-records/${encodeURIComponent(select.dataset.procurementRecordId)}`, {
       method: "PATCH",
       body: JSON.stringify({ status: select.value })
     });
+    if (!isSessionCurrent(ctx)) return;
     if (recordIndex >= 0) procurementRecords[recordIndex] = record;
     renderProcurementRecords();
     if (drawerEquipment?.id === record.equipmentId) renderEquipmentActivity(record.equipmentId);
     await refreshAfterMutation(`采购验收状态已更新为${procurementStatusLabel(record.status)}`);
   } catch (error) {
+    if (!isSessionCurrent(ctx)) return;
     select.value = previous || "pending";
-    select.disabled = false;
+    unlockActionButton(select, btnToken);
     showToast(error.message || "采购验收状态更新失败", "error");
   }
 }
@@ -1049,15 +1224,19 @@ async function updateProcurementRecordStatus(select) {
 function renderAccessData() {
   const roleLabels = { developer: "开发者", admin: "系统管理员", member: "普通用户" };
   const roleClasses = { developer: "admin-role", admin: "admin-role", member: "user-role" };
-  const search = document.querySelector("#member-search")?.value.trim().toLowerCase() || "";
-  const filteredUsers = users.filter((user) => [user.displayName, user.username].some((value) => value.toLowerCase().includes(search)));
   const canManageLaboratories = ["developer", "admin"].includes(currentRole);
+  const canManageAccess = canManageLaboratories;
+  const search = document.querySelector("#member-search")?.value.trim().toLowerCase() || "";
+  const visibleUsers = canManageAccess ? users : [];
+  const filteredUsers = visibleUsers.filter((user) => [user.displayName, user.username].some((value) => value.toLowerCase().includes(search)));
   const visibleLaboratories = canManageLaboratories ? laboratories : laboratories.filter((laboratory) => laboratory.active);
 
-  document.querySelector("#member-count").textContent = users.length;
-  document.querySelector("#member-role-count").textContent = users.filter((user) => user.role === "member").length;
+  document.querySelector("#member-count").textContent = visibleUsers.length;
+  document.querySelector("#member-role-count").textContent = visibleUsers.filter((user) => user.role === "member").length;
   document.querySelector("#laboratory-count").textContent = visibleLaboratories.length;
-  document.querySelector("#members-list").innerHTML = filteredUsers.length
+  document.querySelector("#members-list").innerHTML = !canManageAccess
+    ? ""
+    : filteredUsers.length
     ? filteredUsers.map((user) => {
       const canManage = currentUser?.role === "developer" || user.role !== "developer";
       const canReset = canManage && user.id !== currentUser?.id;
@@ -1110,7 +1289,8 @@ sudo env UPDATE_REPOSITORY="$UPDATE_REPOSITORY" bash /tmp/upgrade-lan-from-v1.3.
 
 function stopUpdateStatusPolling() {
   if (updateStatusTimer) {
-    window.clearInterval(updateStatusTimer);
+    if (typeof window.clearTimeout === "function") window.clearTimeout(updateStatusTimer);
+    if (typeof window.clearInterval === "function") window.clearInterval(updateStatusTimer);
     updateStatusTimer = null;
   }
 }
@@ -1118,16 +1298,32 @@ function stopUpdateStatusPolling() {
 function startUpdateStatusPolling() {
   if (updateStatusTimer || currentUser?.role !== "developer" || currentRole !== "developer" || !["queued", "running"].includes(updateStatus?.state)) return;
   updateStatusTimer = window.setInterval(async () => {
-    if (document.hidden || currentUser?.role !== "developer") return;
+    if (document.hidden || currentUser?.role !== "developer" || updateStatusInFlight) return;
     try { await refreshUpdateStatus(); } catch { /* The next poll retries transient API failures. */ }
   }, 3000);
 }
 
 async function refreshUpdateStatus() {
-  updateStatus = await apiRequest("/update/status");
-  renderUpdateCenter();
-  if (["queued", "running"].includes(updateStatus?.state) && currentRole === "developer") startUpdateStatusPolling();
-  else stopUpdateStatusPolling();
+  if (updateStatusInFlight) return;
+  const ctx = captureSessionContext(true);
+  const capturedEpoch = typeof updateStatusEpoch === "number" ? ++updateStatusEpoch : 0;
+  const requestToken = {};
+  updateStatusInFlight = true;
+  updateStatusInFlightToken = requestToken;
+  try {
+    const nextStatus = await apiRequest("/update/status");
+    if (!isSessionCurrent(ctx) || currentUser?.role !== "developer") return;
+    if (typeof updateStatusEpoch === "number" && capturedEpoch !== updateStatusEpoch) return;
+    updateStatus = nextStatus;
+    renderUpdateCenter();
+    if (["queued", "running"].includes(updateStatus?.state) && currentRole === "developer") startUpdateStatusPolling();
+    else stopUpdateStatusPolling();
+  } finally {
+    if (updateStatusInFlightToken === requestToken) {
+      updateStatusInFlight = false;
+      updateStatusInFlightToken = null;
+    }
+  }
 }
 
 function attendanceCategoryLabel(category) {
@@ -1359,12 +1555,14 @@ function renderCockpit() {
   const eq = data.equipment;
   const rangeLabel = data.meta.dateFrom && data.meta.dateTo ? `${data.meta.dateFrom} 至 ${data.meta.dateTo}（共 ${data.meta.totalCalendarDays || 0} 天）` : "尚未导入门禁数据";
   const staleDays = Number(data.meta.daysSinceLatestRecord);
+  const futureCount = Number(data.meta.futureEventCount || 0);
   const staleNote = Number.isFinite(staleDays) && staleDays > 7
     ? ` · 数据更新至 ${data.meta.datasetMaxDate}（距今已过 ${staleDays} 天，按最新导入记录回溯）`
     : ` · 截至最新门禁记录 ${data.meta.datasetMaxDate}`;
+  const futureNote = futureCount > 0 ? ` · 已自动排除 ${futureCount} 条未来异常日期记录` : "";
   document.querySelector("#cockpit-meta-subtitle").textContent = data.meta.datasetMaxDate
-    ? `全室考勤 · ${rangeLabel}${staleNote}`
-    : "全室考勤 · 尚未导入门禁数据";
+    ? `全室考勤 · ${rangeLabel}${staleNote}${futureNote}`
+    : (futureCount > 0 ? `全室考勤 · 尚未导入有效门禁数据（已排除 ${futureCount} 条未来异常日期记录）` : "全室考勤 · 尚未导入门禁数据");
   document.querySelector("#cockpit-scope").textContent = `考勤周期只影响人员与门禁。设备、维保和采购按「${data.meta.laboratoryName}」统计，预约含未来排期，取消的不计入。${data.meta.laboratoryId ? "单个实验室不计共享会议室。" : ""}`;
   document.querySelector("#cockpit-kpi-punches").textContent = `${roster.personDays.toLocaleString("zh-CN")}`;
   document.querySelector("#cockpit-kpi-punches-note").textContent = data.meta.hasAttendanceData && data.meta.totalCalendarDays > 0
@@ -1476,36 +1674,53 @@ function renderAttendanceRoster() {
   const search = document.querySelector("#roster-search")?.value.trim().toLowerCase() || "";
   const filtered = attendanceRoster.filter((item) => !search || [item.studentName, item.studentNo, item.employeeNo, item.advisorName, item.degreeLevel, item.notes].some((v) => String(v || "").toLowerCase().includes(search)));
   body.innerHTML = filtered.length
-    ? filtered.map((item) => `<tr>
+    ? filtered.map((item) => {
+      const reviewSlots = Array.isArray(item.advisorReviewSlots) ? item.advisorReviewSlots : [];
+      const reviewBadge = item.advisorBindingStatus === "review_required"
+        ? `<span class="att-tag warn">待核对：${escapeHtml(reviewSlots.join("、") || "导师绑定")}</span>`
+        : "";
+      const boundCell = item.advisorUsername
+        ? `@${escapeHtml(item.advisorUsername)}${reviewBadge ? ` ${reviewBadge}` : ""}`
+        : (reviewBadge || `<span class="cockpit-muted-cell">按姓名自动匹配</span>`);
+      return `<tr>
       <td><strong>${escapeHtml(item.studentName)}</strong></td>
       <td>${escapeHtml(item.studentNo || "—")}</td>
       <td>${escapeHtml(item.employeeNo || "—")}</td>
       <td>${escapeHtml(item.advisorName || "未分配")}</td>
-      <td>${item.advisorUsername ? `@${escapeHtml(item.advisorUsername)}` : `<span class="cockpit-muted-cell">按姓名自动匹配</span>`}</td>
+      <td>${boundCell}</td>
       <td>${escapeHtml(item.degreeLevel || "—")}</td>
       <td><small>${escapeHtml(item.notes || "—")}</small></td>
       <td><div class="member-actions">
         <button class="member-action-button edit-roster-action" data-roster-id="${escapeHtml(item.id)}" type="button" title="编辑学生" aria-label="编辑 ${escapeHtml(item.studentName)}">✎</button>
         <button class="member-action-button delete-roster-action" data-roster-id="${escapeHtml(item.id)}" type="button" title="删除学生" aria-label="删除 ${escapeHtml(item.studentName)}">×</button>
       </div></td>
-    </tr>`).join("")
+    </tr>`;
+    }).join("")
     : `<tr><td colspan="8"><div class="empty-state compact"><strong>暂无考勤学生名单</strong><span>点击右上角“批量导入名单”或“新增学生”录入学生与导师归属。</span></div></td></tr>`;
 }
 
 function renderAttendance() {
   if (disposed || !document.querySelector("#attendance-view")) return;
-  const isManagerView = ["developer", "admin"].includes(currentRole) && attendanceReport?.isManager !== false;
+  const roleIsManager = ["developer", "admin"].includes(currentRole);
+  const isManagerView = roleIsManager && (attendanceReport ? attendanceReport.isManager !== false : true);
   const subtitleEl = document.querySelector("#attendance-page-subtitle");
   if (subtitleEl) {
     subtitleEl.textContent = isManagerView
       ? "按学生名单与导师分组汇总人脸认证到岗天数，同一人同一天只计 1 天；可切换「管理总表」与各「导师分表」查看并导出。"
       : "查看本人名下学生的考勤统计分表与按月每日打卡明细（同一人同一天只计 1 天），支持按月筛选、导出 CSV 与打印存为 PDF。";
   }
-  if (isManagerView && activeAttendanceTab === "roster") return renderAttendanceRoster();
-  if (isManagerView && activeAttendanceTab === "events") return renderAttendanceEvents();
-  const report = attendanceReport;
+  if (roleIsManager && activeAttendanceTab === "roster") return renderAttendanceRoster();
+  if (roleIsManager && activeAttendanceTab === "events") return renderAttendanceEvents();
+  // Defense-in-depth: never display a full-lab management report while in non-manager view.
+  const report = !roleIsManager && attendanceReport?.scope === "all" ? null : attendanceReport;
   const pickerCard = document.querySelector("#att-advisor-picker-card");
   if (pickerCard) pickerCard.hidden = !(isManagerView && activeAttendanceTab === "advisor");
+
+  if (!report) {
+    if (typeof clearAttendanceReportDom === "function") clearAttendanceReportDom();
+    if (!roleIsManager && typeof scrubManagerAttendanceDom === "function") scrubManagerAttendanceDom();
+    return;
+  }
 
   if (report) {
     const advisorSummaries = isManagerView
@@ -1697,8 +1912,65 @@ function setAttendanceTab(tab) {
   });
 }
 
-function resetStatistics() {
+function clearAttendanceReportDom() {
+  ["#att-report-students-body", "#att-report-months-host"].forEach((sel) => {
+    const el = document.querySelector(sel);
+    if (el) el.innerHTML = "";
+  });
+  ["#att-stat-roster", "#att-stat-present", "#att-stat-zero", "#att-stat-persondays"].forEach((sel) => {
+    const el = document.querySelector(sel);
+    if (el) el.textContent = "0";
+  });
+  const titleEl = document.querySelector("#att-report-title");
+  if (titleEl) titleEl.textContent = "考勤统计";
+  const periodEl = document.querySelector("#att-report-period");
+  if (periodEl) periodEl.textContent = "—";
+  const scopeEl = document.querySelector("#attendance-scope-hint");
+  if (scopeEl) scopeEl.textContent = "";
+  const unboundBanner = document.querySelector("#att-member-unbound-banner");
+  if (unboundBanner) unboundBanner.hidden = true;
+}
+
+function scrubManagerAttendanceDom() {
+  [
+    "#attendance-roster-body",
+    "#attendance-events-body",
+    "#attendance-imports-list",
+    "#attendance-health-list",
+    "#att-advisor-chips"
+  ].forEach((sel) => {
+    const el = document.querySelector(sel);
+    if (el) el.innerHTML = "";
+  });
+  const unmatchedBanner = document.querySelector("#att-unmatched-banner");
+  if (unmatchedBanner) { unmatchedBanner.textContent = ""; unmatchedBanner.hidden = true; }
+  const noRosterBanner = document.querySelector("#att-no-roster-banner");
+  if (noRosterBanner) noRosterBanner.hidden = true;
+  const advisorUserSelect = document.querySelector("#roster-advisor-user");
+  if (advisorUserSelect) advisorUserSelect.innerHTML = `<option value="">按导师姓名自动匹配</option>`;
+  const reportAdvisorSelect = document.querySelector("#att-report-advisor");
+  if (reportAdvisorSelect) reportAdvisorSelect.innerHTML = `<option value="">全部（管理总表）</option>`;
+  const sourceFilter = document.querySelector("#attendance-source-filter");
+  if (sourceFilter) sourceFilter.innerHTML = `<option value="">全部门禁点位</option>`;
+}
+
+function resetEquipmentBookingFilters() {
+  activeEquipBookingFilter = "all";
+  const eqSearch = document.querySelector("#equipment-booking-search");
+  if (eqSearch) eqSearch.value = "";
+  const eqLab = document.querySelector("#equipment-booking-lab-filter");
+  if (eqLab) eqLab.value = "all";
+  document.querySelectorAll("[data-equip-booking-filter]").forEach((button) => {
+    const active = button.dataset.equipBookingFilter === "all";
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
+}
+
+function resetStatistics({ clearDom = true } = {}) {
   statsRequestId += 1;
+  cancelActiveAttendanceUpload({ silent: true });
+  cancelActiveRosterUpload({ silent: true });
   cockpitSummary = attendanceReport = attendanceSummary = null;
   attendanceRoster = [];
   attendanceImports = [];
@@ -1706,6 +1978,13 @@ function resetStatistics() {
   attendanceEventsPagination = { page: 1, pageSize: 20, total: 0, totalPages: 1 };
   cockpitLabId = activeAttendanceCategory = selectedAttendanceAdvisor = "";
   cockpitRange = "30d";
+  editingRoster = null;
+  selectedRosterFile = null;
+  selectedAttendanceDoorFiles["3f"] = null;
+  selectedAttendanceDoorFiles["4f"] = null;
+  setAttendanceImportModal(false);
+  setRosterModal(false);
+  setRosterImportModal(false);
   const labFilter = document.querySelector("#cockpit-lab-filter");
   if (labFilter) labFilter.value = "";
   document.querySelector("#attendance-report-filter-form")?.reset();
@@ -1717,7 +1996,108 @@ function resetStatistics() {
     button.classList.toggle("active", active);
     button.setAttribute("aria-pressed", String(active));
   });
+  if (clearDom) {
+    scrubManagerAttendanceDom();
+    clearAttendanceReportDom();
+    [
+      "#cockpit-lab-matrix",
+      "#cockpit-top-members",
+      "#cockpit-indicators-body"
+    ].forEach((sel) => {
+      const el = document.querySelector(sel);
+      if (el) el.innerHTML = "";
+    });
+  }
   setAttendanceTab("report");
+}
+
+function clearSensitiveSessionState() {
+  auditRequestId += 1;
+  reservationRefreshId += 1;
+  resetPasswordRequestId += 1;
+  if (typeof stopReservationStatusRefresh === "function") stopReservationStatusRefresh();
+  resetStatistics({ clearDom: true });
+  resetEquipmentBookingFilters();
+  users = [];
+  auditLogs = [];
+  auditPagination = { page: 1, pageSize: 20, total: 0, totalPages: 1 };
+  managerDataLoadedRole = null;
+  if (typeof updateStatusEpoch === "number") updateStatusEpoch += 1;
+  updateStatusInFlight = false;
+  updateStatusInFlightToken = null;
+  updateStatus = null;
+  myReservations = [];
+  editingEquipment = null;
+  editingMeetingRoom = null;
+  editingLaboratory = null;
+  editingUser = null;
+  resettingUser = null;
+  drawerEquipment = null;
+  ["#members-list", "#audit-log-list", "#my-reservations-list", "#drawer-activity-list"].forEach((sel) => {
+    const el = document.querySelector(sel);
+    if (el) el.innerHTML = "";
+  });
+  const myResSummary = document.querySelector("#my-reservations-summary");
+  if (myResSummary) myResSummary.textContent = "";
+  const tempPwdVal = document.querySelector("#temporary-password-value");
+  if (tempPwdVal) tempPwdVal.textContent = "";
+  const tempPwdBox = document.querySelector("#temporary-password");
+  if (tempPwdBox) tempPwdBox.hidden = true;
+  ["#audit-filter-form", "#roster-form", "#roster-import-form", "#attendance-import-form", "#reset-password-form", "#password-change-form", "#self-password-form"].forEach((sel) => {
+    document.querySelector(sel)?.reset?.();
+  });
+  [
+    "#reservation-form button[type=submit]",
+    "#maintenance-form button[type=submit]",
+    "#procurement-form button[type=submit]",
+    "#meeting-room-form button[type=submit]",
+    "#laboratory-form button[type=submit]",
+    "#equipment-form button[type=submit]",
+    "#edit-equipment-form button[type=submit]",
+    "#member-form button[type=submit]",
+    "#edit-member-form button[type=submit]",
+    "#reset-password-form button[type=submit]",
+    "#equipment-status-form button[type=submit]",
+    "#roster-form button[type=submit]",
+    "#password-change-form button[type=submit]",
+    "#self-password-form button[type=submit]",
+    "#remove-equipment",
+    "#update-check",
+    "#update-apply",
+    "#my-reservations-refresh",
+    "#audit-refresh",
+    "#calendar-refresh"
+  ].forEach((sel) => releaseActionButton(document.querySelector(sel)));
+  [
+    "#current-password", "#new-password", "#confirm-password", "#password-change-username",
+    "#self-current-password", "#self-new-password", "#self-confirm-password",
+    "#member-search", "#directory-search", "#equipment-search", "#calendar-resource-search"
+  ].forEach((sel) => {
+    const input = document.querySelector(sel);
+    if (input) input.value = "";
+  });
+  ["#roster-import-error", "#attendance-import-error", "#roster-error", "#reset-password-error", "#password-change-error", "#self-password-error"].forEach((sel) => {
+    const el = document.querySelector(sel);
+    if (el) setAuthError(el);
+  });
+  [
+    ["modal", typeof setModal === "function" ? setModal : null],
+    ["equipmentModal", typeof setEquipmentModal === "function" ? setEquipmentModal : null],
+    ["editEquipmentModal", typeof setEditEquipmentModal === "function" ? setEditEquipmentModal : null],
+    ["maintenanceModal", typeof setMaintenanceModal === "function" ? setMaintenanceModal : null],
+    ["procurementModal", typeof setProcurementModal === "function" ? setProcurementModal : null],
+    ["memberModal", typeof setMemberModal === "function" ? setMemberModal : null],
+    ["editMemberModal", typeof setEditMemberModal === "function" ? setEditMemberModal : null],
+    ["resetPasswordModal", typeof setResetPasswordModal === "function" ? setResetPasswordModal : null],
+    ["selfPasswordModal", typeof setSelfPasswordModal === "function" ? setSelfPasswordModal : null],
+    ["meetingRoomModal", typeof setMeetingRoomModal === "function" ? setMeetingRoomModal : null],
+    ["laboratoryModal", typeof setLaboratoryModal === "function" ? setLaboratoryModal : null],
+    ["drawer", typeof setDrawer === "function" ? setDrawer : null]
+  ].forEach(([, setter]) => {
+    if (setter) {
+      try { setter(false); } catch {}
+    }
+  });
 }
 
 async function requestStatistics(view, tab) {
@@ -1729,6 +2109,9 @@ async function requestStatistics(view, tab) {
   const isManagerView = ["developer", "admin"].includes(currentRole);
   if (!isManagerView) {
     const params = attendanceReportParams();
+    if (currentUser?.role === "developer" && currentRole === "member") {
+      params.set("simulateRole", "member");
+    }
     return apiRequest(`/attendance/report?${params}`);
   }
   if (tab === "roster") return apiRequest("/attendance/roster");
@@ -1917,12 +2300,25 @@ function switchView(view) {
 function setRosterModal(open, record = null) {
   if (!rosterModal) return;
   editingRoster = open ? record : null;
+  editingRosterInitial = open && record
+    ? { advisorUserId: record.advisorUserId || "", updatedAt: record.updatedAt || "", version: Number.isInteger(record.version) ? record.version : null }
+    : null;
   const form = document.querySelector("#roster-form");
   setAuthError(document.querySelector("#roster-error"));
+  const confirmWrap = document.querySelector("#roster-confirm-advisor-wrap");
+  const confirmCheckbox = document.querySelector("#roster-confirm-advisor");
+  if (confirmCheckbox) confirmCheckbox.checked = false;
   if (open) {
     const advisorUserSelect = document.querySelector("#roster-advisor-user");
     if (advisorUserSelect) {
-      advisorUserSelect.innerHTML = `<option value="">按导师姓名自动匹配</option>${users.map((u) => `<option value="${escapeHtml(u.id)}">${escapeHtml(u.displayName)} (@${escapeHtml(u.username)})</option>`).join("")}`;
+      const options = [`<option value="">按导师姓名自动匹配</option>`];
+      for (const u of users) {
+        options.push(`<option value="${escapeHtml(u.id)}">${escapeHtml(u.displayName)} (@${escapeHtml(u.username)})${u.active === false ? " [已停用]" : ""}</option>`);
+      }
+      if (record?.advisorUserId && !users.some((u) => u.id === record.advisorUserId)) {
+        options.push(`<option value="${escapeHtml(record.advisorUserId)}">当前已绑定账号（保留原绑定）</option>`);
+      }
+      advisorUserSelect.innerHTML = options.join("");
     }
     document.querySelector("#roster-modal-title").textContent = record ? "编辑考勤学生" : "新增考勤学生";
     document.querySelector("#roster-student-name").value = record?.studentName || "";
@@ -1930,30 +2326,113 @@ function setRosterModal(open, record = null) {
     document.querySelector("#roster-employee-no").value = record?.employeeNo || "";
     document.querySelector("#roster-advisor-name").value = record?.advisorName || "";
     if (advisorUserSelect) advisorUserSelect.value = record?.advisorUserId || "";
+    if (confirmWrap) {
+      const selectedLink = record?.advisorUserId
+        ? record.advisorUsers?.find((u) => u.id === record.advisorUserId)
+        : null;
+      confirmWrap.hidden = !(record && selectedLink && selectedLink.bindingSource !== "explicit");
+    }
     document.querySelector("#roster-degree-level").value = record?.degreeLevel || "硕士";
     document.querySelector("#roster-notes").value = record?.notes || "";
   } else {
+    if (confirmWrap) confirmWrap.hidden = true;
     form.reset();
   }
   setManagedDialog(rosterModal, open, "#roster-student-name");
+}
+
+function createUploadSignal(parentController, timeoutMs = 60_000) {
+  if (typeof AbortSignal !== "undefined" && typeof AbortSignal.any === "function" && typeof AbortSignal.timeout === "function") {
+    return { signal: AbortSignal.any([parentController.signal, AbortSignal.timeout(timeoutMs)]), cleanup() {} };
+  }
+  const combined = new AbortController();
+  const onParentAbort = () => combined.abort(parentController.signal.reason);
+  if (parentController.signal.aborted) {
+    combined.abort(parentController.signal.reason);
+    return { signal: combined.signal, cleanup() {} };
+  }
+  parentController.signal.addEventListener("abort", onParentAbort, { once: true });
+  const timer = setTimeout(() => {
+    try { combined.abort(new DOMException("Upload timed out", "TimeoutError")); } catch { combined.abort(); }
+  }, timeoutMs);
+  return {
+    signal: combined.signal,
+    cleanup() {
+      clearTimeout(timer);
+      parentController.signal.removeEventListener("abort", onParentAbort);
+    }
+  };
+}
+
+function setRosterUploadLocked(locked) {
+  rosterUploadInFlight = locked;
+  const input = document.querySelector("#roster-import-file");
+  const dropzone = document.querySelector("#roster-dropzone");
+  const submit = document.querySelector('#roster-import-form button[type="submit"]');
+  if (input) input.disabled = locked;
+  if (dropzone) dropzone.classList.toggle("is-locked", locked);
+  if (submit) submit.disabled = locked;
+}
+
+function cancelActiveRosterUpload({ silent = false } = {}) {
+  const wasInFlight = rosterUploadInFlight;
+  rosterUploadTaskId += 1;
+  if (rosterUploadAbort) {
+    try { rosterUploadAbort.abort(); } catch {}
+    rosterUploadAbort = null;
+  }
+  setRosterUploadLocked(false);
+  if (wasInFlight && !silent) {
+    showToast("已取消本次名单上传等待（如服务器已接收，请稍后刷新核对）", "error");
+  }
 }
 
 function setRosterImportModal(open) {
   if (!rosterImportModal) return;
   setAuthError(document.querySelector("#roster-import-error"));
   if (!open) {
-    document.querySelector("#roster-import-form").reset();
+    if (rosterUploadInFlight) cancelActiveRosterUpload({ silent: false });
+    document.querySelector("#roster-import-form")?.reset();
     selectedRosterFile = null;
-    document.querySelector("#roster-file-meta").textContent = "支持 .xlsx / .csv，兼容四列模板（学生姓名、学号、导师姓名、硕士/博士；可选门禁工号、备注）";
+    const meta = document.querySelector("#roster-file-meta");
+    if (meta) meta.textContent = "支持 .xlsx / .csv，兼容四列模板（学生姓名、学号、导师姓名、硕士/博士；可选门禁工号、备注）";
   }
   setManagedDialog(rosterImportModal, open, "#roster-import-file");
+}
+
+function setAttendanceUploadLocked(locked) {
+  attendanceUploadInFlight = locked;
+  for (const door of attendanceDoorConfigs) {
+    const input = document.querySelector(`#attendance-import-file-${door.key}`);
+    const clearBtn = document.querySelector(`[data-clear-door="${door.key}"]`);
+    const dropzone = document.querySelector(`#attendance-dropzone-${door.key}`);
+    if (input) input.disabled = locked;
+    if (clearBtn) clearBtn.disabled = locked;
+    if (dropzone) dropzone.classList.toggle("is-locked", locked);
+  }
+  const submit = document.querySelector('#attendance-import-form button[type="submit"]');
+  if (submit) submit.disabled = locked;
+}
+
+function cancelActiveAttendanceUpload({ silent = false } = {}) {
+  const wasInFlight = attendanceUploadInFlight;
+  attendanceUploadTaskId += 1;
+  if (attendanceUploadAbort) {
+    try { attendanceUploadAbort.abort(); } catch {}
+    attendanceUploadAbort = null;
+  }
+  setAttendanceUploadLocked(false);
+  if (wasInFlight && !silent) {
+    showToast("已取消后续门禁记录上传（若前序文件已发往服务器，请稍后在批次列表核对）", "error");
+  }
 }
 
 function setAttendanceImportModal(open) {
   if (!attendanceImportModal) return;
   setAuthError(document.querySelector("#attendance-import-error"));
   if (!open) {
-    document.querySelector("#attendance-import-form").reset();
+    if (attendanceUploadInFlight) cancelActiveAttendanceUpload({ silent: false });
+    document.querySelector("#attendance-import-form")?.reset();
     updateSelectedDoorFile("3f", null);
     updateSelectedDoorFile("4f", null);
   }
@@ -2041,8 +2520,24 @@ function setLaboratoryModal(open, laboratory = null) {
 function ensureLaboratoryOption(selector, laboratory) {
   if (!laboratory || laboratory.active) return;
   const select = document.querySelector(selector);
-  if (!select || select.querySelector(`option[value="${CSS.escape(laboratory.id)}"]`)) return;
+  if (!select) return;
+  const safeId = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+    ? CSS.escape(laboratory.id)
+    : String(laboratory.id).replace(/["\\]/g, "\\$&");
+  if (typeof select.querySelector === "function" && select.querySelector(`option[value="${safeId}"]`)) return;
   select.insertAdjacentHTML("beforeend", `<option value="${escapeHtml(laboratory.id)}">${escapeHtml(laboratory.name)} - ${escapeHtml(laboratory.alias)}（已停用）</option>`);
+}
+
+function ensureFallbackLaboratoryOption(selector, laboratoryId, laboratoryName = "") {
+  if (!laboratoryId) return;
+  const select = document.querySelector(selector);
+  if (!select) return;
+  const safeId = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+    ? CSS.escape(laboratoryId)
+    : String(laboratoryId).replace(/["\\]/g, "\\$&");
+  if (typeof select.querySelector === "function" && select.querySelector(`option[value="${safeId}"]`)) return;
+  const label = laboratoryName ? `${laboratoryName}（已停用 / 保留当前归属）` : "已停用实验室（保留当前归属）";
+  select.insertAdjacentHTML("beforeend", `<option value="${escapeHtml(laboratoryId)}">${escapeHtml(label)}</option>`);
 }
 
 function setEditEquipmentModal(open, item = null) {
@@ -2084,7 +2579,13 @@ function setProcurementModal(open) {
 
 function setMemberModal(open) {
   setAuthError(document.querySelector("#member-form-error"));
-  if (!open) document.querySelector("#member-form").reset();
+  if (!open) {
+    document.querySelector("#member-form")?.reset?.();
+    ["#new-member-name", "#new-member-username"].forEach((sel) => {
+      const el = document.querySelector(sel);
+      if (el) el.value = "";
+    });
+  }
   setManagedDialog(memberModal, open, "#new-member-name");
 }
 
@@ -2100,20 +2601,36 @@ function setEditMemberModal(open, user = null) {
     roleSelect.disabled = user.role === "developer" || user.id === currentUser?.id;
     const laboratory = laboratories.find((entry) => entry.id === user.laboratoryId);
     ensureLaboratoryOption("#edit-member-laboratory", laboratory);
+    if (user.laboratoryId && !laboratory && typeof ensureFallbackLaboratoryOption === "function") {
+      ensureFallbackLaboratoryOption("#edit-member-laboratory", user.laboratoryId, user.laboratoryName);
+    }
     document.querySelector("#edit-member-laboratory").value = user.laboratoryId || "";
+  } else if (!open) {
+    document.querySelector("#edit-member-form")?.reset?.();
+    ["#edit-member-name", "#edit-member-username", "#edit-member-laboratory"].forEach((sel) => {
+      const el = document.querySelector(sel);
+      if (el) el.value = "";
+    });
   }
   setManagedDialog(editMemberModal, open, "#edit-member-name");
 }
 
 function setResetPasswordModal(open, user = null) {
+  if (!open) resetPasswordRequestId += 1;
   resettingUser = open ? user : null;
   setAuthError(document.querySelector("#reset-password-error"));
+  document.querySelector("#temporary-password-value").textContent = "";
   document.querySelector("#temporary-password").hidden = true;
-  document.querySelector("#reset-password-form button[type=submit]").disabled = false;
+  releaseActionButton(document.querySelector("#reset-password-form button[type=submit]"));
   if (open && user) {
     document.querySelector("#reset-member-avatar").textContent = user.displayName.slice(0, 1);
     document.querySelector("#reset-member-name").textContent = user.displayName;
     document.querySelector("#reset-member-username").textContent = user.username;
+  } else if (!open) {
+    ["#reset-member-avatar", "#reset-member-name", "#reset-member-username"].forEach((sel) => {
+      const el = document.querySelector(sel);
+      if (el) el.textContent = "";
+    });
   }
   setManagedDialog(resetPasswordModal, open, "#reset-password-form button[type=submit]");
 }
@@ -2188,8 +2705,73 @@ function applyRoleView(role, announce = false) {
 
   const activeView = document.querySelector(".nav-item.active")?.dataset.view;
   if (!definition.views.includes(activeView)) document.querySelector('[data-view="overview"]').click();
-  if (!canManageMembers && activeAttendanceTab !== "advisor") setAttendanceTab("advisor");
-  else if (canManageMembers && activeAttendanceTab === "advisor" && !selectedAttendanceAdvisor) setAttendanceTab("report");
+  if (!canManageMembers) {
+    auditRequestId += 1;
+    resetPasswordRequestId += 1;
+    managerDataLoadedRole = null;
+    if (typeof updateStatusEpoch === "number") updateStatusEpoch += 1;
+    updateStatusInFlight = false;
+    updateStatusInFlightToken = null;
+    updateStatus = null;
+    users = [];
+    auditLogs = [];
+    auditPagination = { page: 1, pageSize: 20, total: 0, totalPages: 1 };
+    ["#members-list", "#audit-log-list"].forEach((sel) => {
+      const el = document.querySelector(sel);
+      if (el) el.innerHTML = "";
+    });
+    document.querySelector("#audit-filter-form")?.reset?.();
+    const attReportSearch = document.querySelector("#att-report-search");
+    if (attReportSearch) attReportSearch.value = "";
+    attendanceRoster = [];
+    attendanceImports = [];
+    attendanceEvents = [];
+    attendanceSummary = null;
+    attendanceReport = null;
+    selectedAttendanceAdvisor = "";
+    scrubManagerAttendanceDom();
+    clearAttendanceReportDom();
+    resetEquipmentBookingFilters();
+    const tempPwdVal = document.querySelector("#temporary-password-value");
+    if (tempPwdVal) tempPwdVal.textContent = "";
+    const tempPwdBox = document.querySelector("#temporary-password");
+    if (tempPwdBox) tempPwdBox.hidden = true;
+    setResetPasswordModal(false);
+    setMemberModal(false);
+    setEditMemberModal(false);
+    setAttendanceImportModal(false);
+    setRosterModal(false);
+    setRosterImportModal(false);
+    if (activeAttendanceTab !== "advisor") setAttendanceTab("advisor");
+  } else {
+    if (typeof attendanceReport !== "undefined" && attendanceReport?.isManager === false) {
+      attendanceReport = null;
+      selectedAttendanceAdvisor = "";
+    }
+    if (activeAttendanceTab === "advisor" && !selectedAttendanceAdvisor) {
+      setAttendanceTab("report");
+    }
+    if (["developer", "admin"].includes(currentUser?.role)) {
+      const loadedRole = typeof managerDataLoadedRole === "string" ? managerDataLoadedRole : null;
+      if (loadedRole !== role && typeof loadApplicationData === "function") {
+        const ctx = captureSessionContext(true);
+        loadApplicationData().catch((error) => {
+          if (!isSessionCurrent(ctx)) return;
+          showToast(`管理数据加载失败，请重试或重新切换视图：${error?.message || "请检查网络"}`, "error");
+        });
+      } else {
+        if (!auditLogs.length) refreshAuditLogs().catch(() => {});
+        if (!users.length) {
+          const ctx = captureSessionContext(true);
+          apiRequest("/users").then((loadedUsers) => {
+            if (!isSessionCurrent(ctx) || !Array.isArray(loadedUsers)) return;
+            users = loadedUsers;
+            renderAccessData();
+          }).catch(() => {});
+        }
+      }
+    }
+  }
   renderAccessData();
   renderEquipmentBooking();
   renderUpcoming();
@@ -2345,7 +2927,16 @@ function openEquipmentDetail(id, returnFocus = null) {
 
 function renderEquipmentActivity(equipmentId) {
   const activity = [
-    ...reservations.filter((item) => item.equipmentId === equipmentId).map((item) => ({ date: item.date, sort: `${item.date}T${item.start}`, title: `设备预约 · ${item.start}-${item.end} · ${reservationStatusLabels[item.status] || item.status}`, detail: `${item.requesterName} · ${item.purpose}`, tone: "booking" })),
+    ...reservations.filter((item) => item.equipmentId === equipmentId).map((item) => {
+      const liveStatus = effectiveReservationStatus(item);
+      return {
+        date: item.date,
+        sort: `${item.date}T${item.start}`,
+        title: `设备预约 · ${item.start}-${item.end} · ${reservationStatusLabels[liveStatus] || liveStatus}`,
+        detail: `${item.requesterName} · ${item.purpose}`,
+        tone: "booking"
+      };
+    }),
     ...maintenanceRecords.filter((item) => item.equipmentId === equipmentId).map((item) => ({ date: item.date, sort: `${item.date}T23:59`, title: `${item.type === "maintenance" ? "保养" : "维修"} · ${maintenanceStatusLabel(item.status)}`, detail: item.description, tone: "maintenance" })),
     ...procurementRecords.filter((item) => item.equipmentId === equipmentId).map((item) => ({ date: item.date, sort: `${item.date}T22:00`, title: `采购 · ${procurementStatusLabel(item.status)}`, detail: `${item.vendor} · ${formatCurrency(item.amount)}`, tone: "procurement" }))
   ].sort((left, right) => right.sort.localeCompare(left.sort)).slice(0, 5);
@@ -2401,7 +2992,7 @@ function renderEquipmentBooking() {
       .filter((res) => res.equipmentId === item.id && !["cancelled", "completed"].includes(res.status) && reservationEndMs(res) > Date.now())
       .sort((left, right) => `${left.date}${left.start}`.localeCompare(`${right.date}${right.start}`));
     const bookingList = upcoming.length
-      ? `<div class="room-booking-list">${upcoming.slice(0, 3).map((res) => `<div class="room-booking-row"><span><strong>${escapeHtml(`${res.date.slice(5).replace("-", "月")}日 · ${res.start}-${res.end}`)}</strong><small>${escapeHtml(res.requesterName)} · ${escapeHtml(res.people)} 人 · ${reservationStatusBadge(res.status)}</small></span>${canCancelReservation({ ...res, resourceType: "equipment" }) ? `<button class="text-button equip-booking-cancel" data-reservation-id="${escapeHtml(res.id)}" type="button">取消预约</button>` : ""}</div>`).join("")}</div>`
+      ? `<div class="room-booking-list">${upcoming.slice(0, 3).map((res) => `<div class="room-booking-row"><span><strong>${escapeHtml(`${res.date.slice(5).replace("-", "月")}日 · ${res.start}-${res.end}`)}</strong><small>${escapeHtml(res.requesterName)} · ${escapeHtml(res.people)} 人 · ${reservationStatusBadge(effectiveReservationStatus(res))}</small></span>${canCancelReservation({ ...res, resourceType: "equipment" }) ? `<button class="text-button equip-booking-cancel" data-reservation-id="${escapeHtml(res.id)}" type="button">取消预约</button>` : ""}</div>`).join("")}</div>`
       : `<div class="room-booking-empty">暂无近期预约</div>`;
     return `<article class="panel meeting-room-card${isAvailable ? "" : " inactive"}"><div class="room-card-heading"><span class="equipment-thumb ${escapeHtml(item.thumb || "thumb-orange")}">${escapeHtml(item.icon || "◇")}</span><p class="kicker">${escapeHtml(item.code)}</p><h2>${escapeHtml(item.name)}</h2><span class="status-badge ${statusClasses[item.status] || "status-available"}">${escapeHtml(item.label || statusLabels[item.status])}</span><small>${escapeHtml(item.lab)} · 保管人：${escapeHtml(item.owner)}</small><p class="equipment-booking-metric">${escapeHtml(item.metric || "—")}</p></div>${bookingList}<div class="room-card-footer"><small>当前及未来 ${upcoming.length} 项预约</small><div class="room-card-actions"><button class="text-button equip-booking-calendar" data-equipment-id="${escapeHtml(item.id)}" type="button">查看排期</button><button class="secondary-button equip-booking-reserve" data-equipment-id="${escapeHtml(item.id)}" type="button"${isAvailable ? "" : " disabled"}>预约设备</button></div></div></article>`;
   }).join("") : `<div class="empty-state"><strong>${equipment.length ? "没有符合筛选条件的设备" : "尚未录入设备"}</strong><span>${equipment.length ? "请调整实验室、状态筛选或搜索关键词。" : "可在“设备台账”新增仪器设备后发起预约。"}</span></div>`;
@@ -2411,6 +3002,14 @@ function renderEquipmentBooking() {
     setReservationKind("equipment");
   }));
   list.querySelectorAll(".equip-booking-calendar").forEach((button) => button.addEventListener("click", () => {
+    calendarResourceFilter = "all";
+    const calSearch = document.querySelector("#calendar-resource-search");
+    if (calSearch) calSearch.value = "";
+    document.querySelectorAll("[data-calendar-resource-filter]").forEach((pill) => {
+      const active = pill.dataset.calendarResourceFilter === "all";
+      pill.classList.toggle("active", active);
+      pill.setAttribute("aria-pressed", String(active));
+    });
     selectedCalendarResourceKey = `equipment:${button.dataset.equipmentId}`;
     document.querySelector('[data-view="calendar"]').click();
     setCalendarMode("resource");
@@ -2425,7 +3024,7 @@ function renderMeetingRooms() {
       .filter((item) => item.meetingRoomId === room.id && !["cancelled", "completed"].includes(item.status) && reservationEndMs(item) > Date.now())
       .sort((left, right) => `${left.date}${left.start}`.localeCompare(`${right.date}${right.start}`));
     const bookingList = upcoming.length
-      ? `<div class="room-booking-list">${upcoming.slice(0, 3).map((item) => `<div class="room-booking-row"><span><strong>${escapeHtml(`${item.date.slice(5).replace("-", "月")}日 · ${item.start}-${item.end}`)}</strong><small>${escapeHtml(item.requesterName)} · ${escapeHtml(item.people)} 人 · ${reservationStatusBadge(item.status)}</small></span>${canCancelReservation(item) ? `<button class="text-button room-cancel-reservation" data-reservation-id="${escapeHtml(item.id)}" type="button">取消预约</button>` : ""}</div>`).join("")}</div>`
+      ? `<div class="room-booking-list">${upcoming.slice(0, 3).map((item) => `<div class="room-booking-row"><span><strong>${escapeHtml(`${item.date.slice(5).replace("-", "月")}日 · ${item.start}-${item.end}`)}</strong><small>${escapeHtml(item.requesterName)} · ${escapeHtml(item.people)} 人 · ${reservationStatusBadge(effectiveReservationStatus(item))}</small></span>${canCancelReservation(item) ? `<button class="text-button room-cancel-reservation" data-reservation-id="${escapeHtml(item.id)}" type="button">取消预约</button>` : ""}</div>`).join("")}</div>`
       : `<div class="room-booking-empty">暂无近期预约</div>`;
     const manager = ["developer", "admin"].includes(currentRole);
     return `<article class="panel meeting-room-card${room.active ? "" : " inactive"}"><div class="room-card-heading"><span class="equipment-thumb thumb-blue">▣</span><p class="kicker">${escapeHtml(room.code)}</p><h2>${escapeHtml(room.name)}</h2><span class="room-status ${room.active ? "active" : "inactive"}">${room.active ? "开放预约" : "已停用"}</span><small>${escapeHtml(room.location || "位置未填写")} · 可容纳 ${escapeHtml(room.capacity)} 人</small></div>${bookingList}<div class="room-card-footer"><small>当前及未来 ${upcoming.length} 项预约</small><div class="room-card-actions">${manager ? `<button class="text-button room-edit-action" data-room-id="${escapeHtml(room.id)}" type="button">编辑</button>` : ""}<button class="secondary-button room-reserve-action" data-room-id="${escapeHtml(room.id)}" type="button"${room.active ? "" : " disabled"}>预约会议室</button></div></div></article>`;
@@ -2444,7 +3043,15 @@ function renderLaboratoryOptions() {
   document.querySelector("#new-equipment-lab").innerHTML = activeLaboratories.map((laboratory) => `<option value="${escapeHtml(laboratory.name)}">${escapeHtml(laboratory.name)} - ${escapeHtml(laboratory.alias)}</option>`).join("");
   document.querySelector("#edit-equipment-laboratory").innerHTML = activeLaboratories.map((laboratory) => `<option value="${escapeHtml(laboratory.id)}">${escapeHtml(laboratory.name)} - ${escapeHtml(laboratory.alias)}</option>`).join("");
   document.querySelector("#new-member-laboratory").innerHTML = `<option value="">暂不分配实验室</option>${activeLaboratories.map((laboratory) => `<option value="${escapeHtml(laboratory.id)}">${escapeHtml(laboratory.name)} - ${escapeHtml(laboratory.alias)}</option>`).join("")}`;
-  document.querySelector("#edit-member-laboratory").innerHTML = `<option value="">暂不分配实验室</option>${activeLaboratories.map((laboratory) => `<option value="${escapeHtml(laboratory.id)}">${escapeHtml(laboratory.name)} - ${escapeHtml(laboratory.alias)}</option>`).join("")}`;
+  const editMemberLabSelect = document.querySelector("#edit-member-laboratory");
+  const prevEditMemberLab = editMemberLabSelect ? editMemberLabSelect.value : "";
+  editMemberLabSelect.innerHTML = `<option value="">暂不分配实验室</option>${activeLaboratories.map((laboratory) => `<option value="${escapeHtml(laboratory.id)}">${escapeHtml(laboratory.name)} - ${escapeHtml(laboratory.alias)}</option>`).join("")}`;
+  if (editingUser && prevEditMemberLab) {
+    const targetLab = laboratories.find((entry) => entry.id === prevEditMemberLab);
+    if (targetLab && typeof ensureLaboratoryOption === "function") ensureLaboratoryOption("#edit-member-laboratory", targetLab);
+    else if (typeof ensureFallbackLaboratoryOption === "function") ensureFallbackLaboratoryOption("#edit-member-laboratory", prevEditMemberLab, editingUser.laboratoryName);
+    editMemberLabSelect.value = prevEditMemberLab;
+  }
   const directoryFilter = document.querySelector("#directory-laboratory-filter");
   const selectedLaboratory = directoryFilter.value;
   const laboratoryNames = [...new Set([...activeLaboratories.map((item) => item.name), ...equipment.map((item) => item.lab)].filter(Boolean))];
@@ -2533,7 +3140,8 @@ function showLogin(message = "") {
   stopUpdateStatusPolling();
   authEpoch += 1;
   currentUser = null;
-  if (typeof resetStatistics === "function") resetStatistics();
+  if (typeof clearSensitiveSessionState === "function") clearSensitiveSessionState();
+  else if (typeof resetStatistics === "function") resetStatistics();
   document.body.classList.add("auth-pending");
   document.body.classList.remove("authenticated");
   authScreen.hidden = false;
@@ -2543,7 +3151,11 @@ function showLogin(message = "") {
   document.querySelector("#logout-retry").hidden = !logoutPending;
   document.querySelector("#login-username").disabled = logoutPending;
   document.querySelector("#login-password").disabled = logoutPending;
-  document.querySelector("#login-form button[type=submit]").disabled = logoutPending;
+  const loginSubmit = document.querySelector("#login-form button[type=submit]");
+  if (loginSubmit) {
+    buttonLockOwners.delete(loginSubmit);
+    loginSubmit.disabled = logoutPending;
+  }
   window.requestAnimationFrame(() => document.querySelector(logoutPending ? "#logout-retry" : "#login-username").focus());
 }
 
@@ -2560,9 +3172,13 @@ function showPasswordChange() {
 
 async function loadApplicationData() {
   const epoch = authEpoch;
+  const loadId = typeof applicationDataLoadId === "number" ? ++applicationDataLoadId : 0;
+  const startUserId = currentUser?.id || null;
+  const startRole = currentRole;
   const actualRole = currentUser?.role;
-  const roomsPath = ["developer", "admin"].includes(actualRole) ? "/meeting-rooms?includeInactive=true" : "/meeting-rooms";
-  const laboratoriesPath = ["developer", "admin"].includes(actualRole) ? "/laboratories?includeInactive=true" : "/laboratories";
+  const canManage = (actualRole === "developer" || actualRole === "admin") && ["developer", "admin"].includes(currentRole);
+  const roomsPath = canManage ? "/meeting-rooms?includeInactive=true" : "/meeting-rooms";
+  const laboratoriesPath = canManage ? "/laboratories?includeInactive=true" : "/laboratories";
   const requests = [
     apiRequest("/equipment"),
     apiRequest("/reservations"),
@@ -2573,27 +3189,62 @@ async function loadApplicationData() {
     apiRequest("/procurement-records"),
     apiRequest("/my-reservations")
   ];
-  if (actualRole === "developer" || actualRole === "admin") requests.push(apiRequest("/users"), apiRequest(`/audit-logs?page=1&pageSize=${auditPagination.pageSize}`));
-  if (actualRole === "developer") requests.push(apiRequest("/update/status"));
+  if (canManage) requests.push(apiRequest("/users"), apiRequest(`/audit-logs?page=1&pageSize=${auditPagination.pageSize}`));
+  const shouldFetchUpdateStatus = actualRole === "developer" && currentRole === "developer" && canManage;
+  const statusEpoch = shouldFetchUpdateStatus && typeof updateStatusEpoch === "number" ? ++updateStatusEpoch : 0;
+  const updateStatusPromise = shouldFetchUpdateStatus
+    ? (() => {
+        try { return Promise.resolve(apiRequest("/update/status")).catch(() => null); }
+        catch { return Promise.resolve(null); }
+      })()
+    : null;
   const result = await Promise.all(requests);
-  if (disposed || logoutPending || epoch !== authEpoch) return false;
+  if (
+    disposed ||
+    logoutPending ||
+    epoch !== authEpoch ||
+    (typeof applicationDataLoadId === "number" && loadId !== applicationDataLoadId) ||
+    (currentUser?.id || null) !== startUserId ||
+    currentRole !== startRole
+  ) return false;
   [equipment, reservations, laboratories, meetingRooms, roomReservations, maintenanceRecords, procurementRecords] = result;
   myReservations = result[7] || [];
-  const canManage = actualRole === "developer" || actualRole === "admin";
-  users = canManage ? result[8] || [] : [];
-  const auditResult = (canManage && result[9]) || { items: [], pagination: auditPagination };
+  const stillManagerView = (actualRole === "developer" || actualRole === "admin") && ["developer", "admin"].includes(currentRole);
+  users = canManage && stillManagerView ? result[8] || [] : [];
+  const auditResult = (canManage && stillManagerView && result[9]) || { items: [], pagination: { page: 1, pageSize: auditPagination.pageSize, total: 0, totalPages: 1 } };
   auditLogs = auditResult.items || [];
   auditPagination = auditResult.pagination || auditPagination;
-  const updateStatusResult = actualRole === "developer" ? result[10] : null;
-  updateStatus = updateStatusResult || updateStatus;
-  if (["queued", "running"].includes(updateStatus?.state) && currentRole === "developer") startUpdateStatusPolling();
-  else stopUpdateStatusPolling();
+  managerDataLoadedRole = canManage && stillManagerView ? currentRole : null;
+  if (!(actualRole === "developer" && currentRole === "developer")) {
+    updateStatus = null;
+    stopUpdateStatusPolling();
+  }
   renderLaboratoryOptions();
   renderAll();
+  if (updateStatusPromise) {
+    updateStatusPromise.then((statusResult) => {
+      if (
+        disposed ||
+        logoutPending ||
+        epoch !== authEpoch ||
+        (typeof applicationDataLoadId === "number" && loadId !== applicationDataLoadId) ||
+        (typeof updateStatusEpoch === "number" && statusEpoch !== updateStatusEpoch) ||
+        (currentUser?.id || null) !== startUserId ||
+        currentRole !== "developer"
+      ) return;
+      if (statusResult) updateStatus = statusResult;
+      if (["queued", "running"].includes(updateStatus?.state)) startUpdateStatusPolling();
+      else stopUpdateStatusPolling();
+      if (typeof renderUpdateCenter === "function") renderUpdateCenter();
+    });
+  }
 }
 
 async function enterApplication() {
   const epoch = authEpoch;
+  if (currentUser) {
+    currentRole = currentUser.role === "developer" && typeof readStoredRole === "function" ? readStoredRole() : currentUser.role;
+  }
   await loadApplicationData();
   if (disposed || logoutPending || epoch !== authEpoch || !currentUser) return;
   authScreen.hidden = true;
@@ -2601,10 +3252,11 @@ async function enterApplication() {
   document.body.classList.remove("auth-pending");
   document.body.classList.add("authenticated");
   document.querySelector(".workspace-button > span:first-child").lastChild.textContent = " 全部实验室";
-  applyRoleView(currentUser.role === "developer" ? readStoredRole() : currentUser.role);
+  applyRoleView(currentRole);
   resetStatistics();
   document.querySelector('[data-view="overview"]').click();
   scheduleGreetingRefresh();
+  if (typeof startReservationStatusRefresh === "function") startReservationStatusRefresh();
 }
 
 async function logout() {
@@ -2649,38 +3301,46 @@ document.querySelectorAll("[data-my-reservation-filter]").forEach((button) => bu
   renderMyReservations();
 }));
 document.querySelector("#my-reservations-refresh").addEventListener("click", async (event) => {
+  const ctx = captureSessionContext();
   const button = event.currentTarget;
-  button.disabled = true;
+  const btnToken = lockActionButton(button);
   try {
     await refreshReservationViews();
+    if (!isSessionCurrent(ctx)) return;
     showToast("我的预约已刷新");
   } catch (error) {
+    if (!isSessionCurrent(ctx)) return;
     showToast(error.message || "预约数据刷新失败", "error");
   } finally {
-    button.disabled = false;
+    unlockActionButton(button, btnToken);
   }
 });
 document.querySelector("#audit-refresh").addEventListener("click", async (event) => {
+  const ctx = captureSessionContext(true);
   const button = event.currentTarget;
-  button.disabled = true;
+  const btnToken = lockActionButton(button);
   try {
     await refreshAuditLogs();
+    if (!isSessionCurrent(ctx)) return;
     showToast("操作审计已刷新");
   } catch (error) {
+    if (!isSessionCurrent(ctx)) return;
     showToast(error.message || "操作审计刷新失败", "error");
   } finally {
-    button.disabled = false;
+    unlockActionButton(button, btnToken);
   }
 });
 document.querySelector("#audit-filter-form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  const ctx = captureSessionContext(true);
   auditPagination.page = 1;
-  try { await refreshAuditLogs(); } catch (error) { showToast(error.message || "审计筛选失败", "error"); }
+  try { await refreshAuditLogs(); } catch (error) { if (isSessionCurrent(ctx)) showToast(error.message || "审计筛选失败", "error"); }
 });
 document.querySelector("#audit-reset").addEventListener("click", async () => {
+  const ctx = captureSessionContext(true);
   document.querySelector("#audit-filter-form").reset();
   auditPagination.page = 1;
-  try { await refreshAuditLogs(); } catch (error) { showToast(error.message || "审计重置失败", "error"); }
+  try { await refreshAuditLogs(); } catch (error) { if (isSessionCurrent(ctx)) showToast(error.message || "审计重置失败", "error"); }
 });
 document.querySelector("#audit-previous").addEventListener("click", async () => { auditPagination.page -= 1; await refreshAuditLogs(); });
 document.querySelector("#audit-next").addEventListener("click", async () => { auditPagination.page += 1; await refreshAuditLogs(); });
@@ -2805,10 +3465,12 @@ document.querySelector("#reservation-form").addEventListener("submit", async (ev
     (input.end <= input.start ? reservationEndInput : reservationStartInput).focus();
     return;
   }
-  submit.disabled = true;
+  const ctx = captureSessionContext();
+  const btnToken = lockActionButton(submit);
   try {
     const isRoom = reservationKind === "room";
     const reservation = await apiRequest(isRoom ? "/room-reservations" : "/reservations", { method: "POST", body: JSON.stringify({ ...input, ...(isRoom ? { meetingRoomId: document.querySelector("#reservation-room").value } : { equipmentId: document.querySelector("#reservation-equipment").value }) }) });
+    if (!isSessionCurrent(ctx)) return;
     const collection = isRoom ? roomReservations : reservations;
     collection.push(reservation);
     collection.sort((a, b) => `${a.date}${a.start}`.localeCompare(`${b.date}${b.start}`));
@@ -2818,16 +3480,18 @@ document.querySelector("#reservation-form").addEventListener("submit", async (ev
     renderNotifications();
     renderMeetingRooms();
     renderEquipmentBooking();
+    if (drawerEquipment?.id && !isRoom) renderEquipmentActivity(drawerEquipment.id);
     setModal(false);
     event.target.reset();
     document.querySelector("#reservation-date").value = currentDate;
     setAuthError(document.querySelector("#reservation-time-error"));
     await refreshAfterMutation("预约已成功提交并生效", refreshReservationViews);
   } catch (error) {
+    if (!isSessionCurrent(ctx)) return;
     setAuthError(document.querySelector("#reservation-time-error"), error.message || "预约提交失败");
     showToast(error.message || "预约提交失败", "error");
   } finally {
-    submit.disabled = false;
+    unlockActionButton(submit, btnToken);
   }
 });
 
@@ -2840,8 +3504,9 @@ document.querySelectorAll(".close-maintenance-modal").forEach((button) => button
 maintenanceModal.addEventListener("click", (event) => { if (event.target === maintenanceModal) setMaintenanceModal(false); });
 document.querySelector("#maintenance-form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  const ctx = captureSessionContext();
   const submit = event.submitter;
-  submit.disabled = true;
+  const btnToken = lockActionButton(submit);
   try {
     const record = await apiRequest("/maintenance-records", {
       method: "POST",
@@ -2854,13 +3519,15 @@ document.querySelector("#maintenance-form").addEventListener("submit", async (ev
         description: document.querySelector("#maintenance-description").value.trim()
       })
     });
+    if (!isSessionCurrent(ctx)) return;
     setMaintenanceModal(false);
     applyMaintenanceRecord(record, { prepend: true });
     await refreshAfterMutation("维修保养记录已保存");
   } catch (error) {
+    if (!isSessionCurrent(ctx)) return;
     showToast(error.message || "维修保养记录保存失败", "error");
   } finally {
-    submit.disabled = false;
+    unlockActionButton(submit, btnToken);
   }
 });
 
@@ -2869,8 +3536,9 @@ document.querySelectorAll(".close-procurement-modal").forEach((button) => button
 procurementModal.addEventListener("click", (event) => { if (event.target === procurementModal) setProcurementModal(false); });
 document.querySelector("#procurement-form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  const ctx = captureSessionContext();
   const submit = event.submitter;
-  submit.disabled = true;
+  const btnToken = lockActionButton(submit);
   try {
     const record = await apiRequest("/procurement-records", {
       method: "POST",
@@ -2883,22 +3551,25 @@ document.querySelector("#procurement-form").addEventListener("submit", async (ev
         notes: document.querySelector("#procurement-notes").value.trim()
       })
     });
+    if (!isSessionCurrent(ctx)) return;
     procurementRecords.unshift(record);
     setProcurementModal(false);
     renderProcurementRecords();
     await refreshAfterMutation("采购记录已保存");
   } catch (error) {
+    if (!isSessionCurrent(ctx)) return;
     showToast(error.message || "采购记录保存失败", "error");
   } finally {
-    submit.disabled = false;
+    unlockActionButton(submit, btnToken);
   }
 });
 
 document.querySelector("#meeting-room-form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  const ctx = captureSessionContext(true);
   const submit = event.submitter;
   const errorElement = document.querySelector("#meeting-room-error");
-  submit.disabled = true;
+  const btnToken = lockActionButton(submit);
   setAuthError(errorElement);
   try {
     const input = {
@@ -2912,6 +3583,7 @@ document.querySelector("#meeting-room-form").addEventListener("submit", async (e
       method: editingMeetingRoom ? "PATCH" : "POST",
       body: JSON.stringify(input)
     });
+    if (!isSessionCurrent(ctx)) return;
     const index = meetingRooms.findIndex((item) => item.id === room.id);
     if (index >= 0) meetingRooms[index] = room; else meetingRooms.push(room);
     meetingRooms.sort((left, right) => left.name.localeCompare(right.name, "zh-CN"));
@@ -2921,17 +3593,19 @@ document.querySelector("#meeting-room-form").addEventListener("submit", async (e
     renderFullCalendar();
     await refreshAfterMutation(index >= 0 ? "会议室信息已更新" : "会议室已创建");
   } catch (error) {
+    if (!isSessionCurrent(ctx)) return;
     setAuthError(errorElement, error.message || "会议室保存失败");
   } finally {
-    submit.disabled = false;
+    unlockActionButton(submit, btnToken);
   }
 });
 
 document.querySelector("#laboratory-form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  const ctx = captureSessionContext(true);
   const submit = event.submitter;
   const errorElement = document.querySelector("#laboratory-error");
-  submit.disabled = true;
+  const btnToken = lockActionButton(submit);
   setAuthError(errorElement);
   try {
     const input = {
@@ -2945,6 +3619,7 @@ document.querySelector("#laboratory-form").addEventListener("submit", async (eve
       method: editingLaboratory ? "PATCH" : "POST",
       body: JSON.stringify(input)
     });
+    if (!isSessionCurrent(ctx)) return;
     const index = laboratories.findIndex((item) => item.id === laboratory.id);
     if (index >= 0) laboratories[index] = laboratory; else laboratories.push(laboratory);
     laboratories.sort((left, right) => (left.sortOrder - right.sortOrder) || left.code.localeCompare(right.code));
@@ -2953,20 +3628,23 @@ document.querySelector("#laboratory-form").addEventListener("submit", async (eve
     renderAccessData();
     await refreshAfterMutation(index >= 0 ? "实验室信息已更新" : "实验室已创建", async () => {
       await loadApplicationData();
+      if (!isSessionCurrent(ctx)) return;
       const refreshedUser = users.find((user) => user.id === currentUser?.id);
       if (refreshedUser) currentUser = refreshedUser;
     });
   } catch (error) {
+    if (!isSessionCurrent(ctx)) return;
     setAuthError(errorElement, error.message || "实验室保存失败");
   } finally {
-    submit.disabled = false;
+    unlockActionButton(submit, btnToken);
   }
 });
 
 document.querySelector("#equipment-form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  const ctx = captureSessionContext();
   const submit = event.submitter;
-  submit.disabled = true;
+  const btnToken = lockActionButton(submit);
   const input = {
     name: document.querySelector("#new-equipment-name").value.trim(),
     code: document.querySelector("#new-equipment-code").value.trim(),
@@ -2980,15 +3658,17 @@ document.querySelector("#equipment-form").addEventListener("submit", async (even
   };
   try {
     const newEquipment = await apiRequest("/equipment", { method: "POST", body: JSON.stringify(input) });
+    if (!isSessionCurrent(ctx)) return;
     equipment.push(newEquipment);
     setEquipmentModal(false);
     event.target.reset();
     renderAll();
     await refreshAfterMutation("设备已保存并加入台账");
   } catch (error) {
+    if (!isSessionCurrent(ctx)) return;
     showToast(error.message || "设备保存失败", "error");
   } finally {
-    submit.disabled = false;
+    unlockActionButton(submit, btnToken);
   }
 });
 
@@ -2997,9 +3677,10 @@ editEquipmentModal.addEventListener("click", (event) => { if (event.target === e
 document.querySelector("#edit-equipment-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (!editingEquipment) return;
+  const ctx = captureSessionContext();
   const submit = event.submitter;
   const errorElement = document.querySelector("#edit-equipment-error");
-  submit.disabled = true;
+  const btnToken = lockActionButton(submit);
   setAuthError(errorElement);
   try {
     const updated = await apiRequest(`/equipment/${encodeURIComponent(editingEquipment.id)}`, {
@@ -3012,6 +3693,7 @@ document.querySelector("#edit-equipment-form").addEventListener("submit", async 
         owner: document.querySelector("#edit-equipment-owner").value.trim()
       })
     });
+    if (!isSessionCurrent(ctx)) return;
     const index = equipment.findIndex((item) => item.id === updated.id);
     if (index >= 0) equipment[index] = updated;
     setEditEquipmentModal(false);
@@ -3020,9 +3702,10 @@ document.querySelector("#edit-equipment-form").addEventListener("submit", async 
     openEquipmentDetail(updated.id, equipmentRowAction(updated.id));
     await refreshAfterMutation("设备信息已更新");
   } catch (error) {
+    if (!isSessionCurrent(ctx)) return;
     setAuthError(errorElement, error.message || "设备信息更新失败");
   } finally {
-    if (submit.isConnected) submit.disabled = false;
+    unlockActionButton(submit, btnToken);
   }
 });
 
@@ -3031,9 +3714,10 @@ document.querySelectorAll(".close-member-modal").forEach((button) => button.addE
 memberModal.addEventListener("click", (event) => { if (event.target === memberModal) setMemberModal(false); });
 document.querySelector("#member-form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  const ctx = captureSessionContext(true);
   const submit = event.submitter;
   const errorElement = document.querySelector("#member-form-error");
-  submit.disabled = true;
+  const btnToken = lockActionButton(submit);
   setAuthError(errorElement);
   try {
     const newUser = await apiRequest("/users", {
@@ -3045,14 +3729,16 @@ document.querySelector("#member-form").addEventListener("submit", async (event) 
         laboratoryId: document.querySelector("#new-member-laboratory").value || null
       })
     });
+    if (!isSessionCurrent(ctx)) return;
     users.push(newUser);
     setMemberModal(false);
     renderAccessData();
     await refreshAfterMutation(`账号 ${newUser.username} 已创建，初始密码为 123456，请单独告知成员并要求首次登录改密`);
   } catch (error) {
+    if (!isSessionCurrent(ctx)) return;
     setAuthError(errorElement, error.message || "成员账号创建失败");
   } finally {
-    submit.disabled = false;
+    unlockActionButton(submit, btnToken);
   }
 });
 
@@ -3079,9 +3765,10 @@ editMemberModal.addEventListener("click", (event) => { if (event.target === edit
 document.querySelector("#edit-member-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (!editingUser) return;
+  const ctx = captureSessionContext(true);
   const submit = event.submitter;
   const errorElement = document.querySelector("#edit-member-form-error");
-  submit.disabled = true;
+  const btnToken = lockActionButton(submit);
   setAuthError(errorElement);
   try {
     const updatedUser = await apiRequest(`/users/${encodeURIComponent(editingUser.id)}`, {
@@ -3093,6 +3780,7 @@ document.querySelector("#edit-member-form").addEventListener("submit", async (ev
         laboratoryId: document.querySelector("#edit-member-laboratory").value || null
       })
     });
+    if (!isSessionCurrent(ctx)) return;
     const isSelf = updatedUser.id === currentUser?.id;
     if (isSelf) currentUser = updatedUser;
     const index = users.findIndex((user) => user.id === updatedUser.id);
@@ -3102,9 +3790,10 @@ document.querySelector("#edit-member-form").addEventListener("submit", async (ev
     if (isSelf) applyRoleView(currentUser.role);
     await refreshAfterMutation(`成员账号 ${updatedUser.username} 已更新`);
   } catch (error) {
+    if (!isSessionCurrent(ctx)) return;
     setAuthError(errorElement, error.message || "成员账号更新失败");
   } finally {
-    submit.disabled = false;
+    unlockActionButton(submit, btnToken);
   }
 });
 
@@ -3122,12 +3811,16 @@ document.querySelector("#copy-temporary-password").addEventListener("click", asy
 document.querySelector("#reset-password-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (!resettingUser) return;
+  const ctx = captureSessionContext(true);
+  const reqId = ++resetPasswordRequestId;
+  const targetUserId = resettingUser.id;
   const submit = event.submitter;
   const errorElement = document.querySelector("#reset-password-error");
-  submit.disabled = true;
+  const btnToken = lockActionButton(submit);
   setAuthError(errorElement);
   try {
-    const resetResult = await apiRequest(`/users/${encodeURIComponent(resettingUser.id)}/reset-password`, { method: "POST" });
+    const resetResult = await apiRequest(`/users/${encodeURIComponent(targetUserId)}/reset-password`, { method: "POST" });
+    if (!isSessionCurrent(ctx) || reqId !== resetPasswordRequestId) return;
     const resetUser = resetResult.user || resetResult;
     const index = users.findIndex((user) => user.id === resetUser.id);
     if (index >= 0) users[index] = resetUser;
@@ -3137,9 +3830,12 @@ document.querySelector("#reset-password-form").addEventListener("submit", async 
     renderAccessData();
     await refreshAfterMutation(`${resetUser.displayName} 的密码已重置`);
   } catch (error) {
+    if (!isSessionCurrent(ctx) || reqId !== resetPasswordRequestId) return;
     setAuthError(errorElement, error.message || "密码重置失败");
   } finally {
-    submit.disabled = !resettingUser;
+    if (isSessionCurrent(ctx) && reqId === resetPasswordRequestId) {
+      unlockActionButton(submit, btnToken, !resettingUser);
+    }
   }
 });
 
@@ -3173,18 +3869,20 @@ document.querySelector("#view-equipment-calendar").addEventListener("click", () 
 document.querySelector("#equipment-status-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (!drawerEquipment) return;
+  const ctx = captureSessionContext();
   const submit = event.submitter;
   const status = document.querySelector("#drawer-status-select").value;
   if (status === drawerEquipment.status) {
     showToast("设备状态没有变化");
     return;
   }
-  submit.disabled = true;
+  const btnToken = lockActionButton(submit);
   try {
     const updated = await apiRequest(`/equipment/${encodeURIComponent(drawerEquipment.id)}`, {
       method: "PATCH",
       body: JSON.stringify({ status })
     });
+    if (!isSessionCurrent(ctx)) return;
     const index = equipment.findIndex((item) => item.id === updated.id);
     if (index >= 0) equipment[index] = updated;
     drawerEquipment = updated;
@@ -3195,23 +3893,26 @@ document.querySelector("#equipment-status-form").addEventListener("submit", asyn
       ? `设备已设为维修中，另有 ${futureReservations} 项预约需要协调`
       : `设备状态已更新为${updated.label || statusLabels[updated.status]}`);
   } catch (error) {
+    if (!isSessionCurrent(ctx)) return;
     showToast(error.message || "设备状态更新失败", "error");
   } finally {
-    if (submit.isConnected) submit.disabled = false;
+    unlockActionButton(submit, btnToken);
   }
 });
 
 document.querySelector("#remove-equipment").addEventListener("click", async () => {
   if (!drawerEquipment) return;
+  const ctx = captureSessionContext();
   const item = drawerEquipment;
   if (!window.confirm(`确认移除设备“${item.name}”（${item.code}）？此操作仅适用于尚无预约、维修或采购记录的设备。`)) return;
   const button = document.querySelector("#remove-equipment");
-  button.disabled = true;
+  const btnToken = lockActionButton(button);
   try {
     let result;
     try {
       result = await apiRequest(`/equipment/${encodeURIComponent(item.id)}`, { method: "DELETE" });
     } catch (error) {
+      if (!isSessionCurrent(ctx)) return;
       const canForceDelete = ["admin", "developer"].includes(currentUser?.role);
       if (error.code !== "EQUIPMENT_HAS_HISTORY" || !canForceDelete) throw error;
 
@@ -3223,12 +3924,13 @@ document.querySelector("#remove-equipment").addEventListener("click", async () =
         `设备“${item.name}”（${item.code}）已有 ${reservationsCount} 条预约、${maintenanceCount} 条维修保养和 ${procurementCount} 条采购记录。\n\n` +
         "以管理员身份强制删除会永久移除设备及以上全部关联记录，且不可恢复。确认继续？"
       );
-      if (!confirmed) return;
+      if (!confirmed || !isSessionCurrent(ctx)) return;
       result = await apiRequest(`/equipment/${encodeURIComponent(item.id)}?force=true`, {
         method: "DELETE",
         body: JSON.stringify({ expectedHistory: history })
       });
     }
+    if (!isSessionCurrent(ctx)) return;
 
     equipment = equipment.filter((entry) => entry.id !== item.id);
     reservations = reservations.filter((entry) => entry.equipmentId !== item.id);
@@ -3242,9 +3944,10 @@ document.querySelector("#remove-equipment").addEventListener("click", async () =
     renderMyReservations();
     await refreshAfterMutation(result?.forced ? "设备及全部关联记录已强制删除" : "设备已从台账移除");
   } catch (error) {
+    if (!isSessionCurrent(ctx)) return;
     showToast(error.message || "设备移除失败", "error");
   } finally {
-    button.disabled = false;
+    unlockActionButton(button, btnToken);
   }
 });
 
@@ -3369,15 +4072,18 @@ document.querySelector("#calendar-resource-reserve").addEventListener("click", (
   openCalendarReservation(resource, weekStartDate > currentDate ? weekStartDate : currentDate);
 });
 document.querySelector("#calendar-refresh").addEventListener("click", async (event) => {
+  const ctx = captureSessionContext();
   const button = event.currentTarget;
-  button.disabled = true;
+  const btnToken = lockActionButton(button);
   try {
     await loadApplicationData();
+    if (!isSessionCurrent(ctx)) return;
     showToast("预约数据已刷新");
   } catch (error) {
+    if (!isSessionCurrent(ctx)) return;
     showToast(error.message || "预约数据刷新失败", "error");
   } finally {
-    button.disabled = false;
+    unlockActionButton(button, btnToken);
   }
 });
 document.querySelector("#view-all-equipment").addEventListener("click", () => document.querySelector('[data-view="equipment"]').click());
@@ -3439,10 +4145,6 @@ document.querySelector("#open-attendance-import")?.addEventListener("click", () 
 document.querySelectorAll(".close-attendance-import-modal").forEach((button) => button.addEventListener("click", () => setAttendanceImportModal(false)));
 attendanceImportModal?.addEventListener("click", (event) => { if (event.target === attendanceImportModal) setAttendanceImportModal(false); });
 
-const attendanceDoorConfigs = [
-  { key: "3f", label: "3楼门禁" },
-  { key: "4f", label: "4楼门禁" }
-];
 function updateSelectedDoorFile(slotKey, file) {
   selectedAttendanceDoorFiles[slotKey] = file || null;
   const meta = document.querySelector(`#attendance-file-meta-${slotKey}`);
@@ -3470,13 +4172,23 @@ for (const door of attendanceDoorConfigs) {
   const fileInput = document.querySelector(`#attendance-import-file-${door.key}`);
   const dropzone = document.querySelector(`#attendance-dropzone-${door.key}`);
   const clearBtn = document.querySelector(`[data-clear-door="${door.key}"]`);
-  fileInput?.addEventListener("change", () => updateSelectedDoorFile(door.key, fileInput.files?.[0]));
-  clearBtn?.addEventListener("click", () => updateSelectedDoorFile(door.key, null));
-  dropzone?.addEventListener("dragover", (event) => { event.preventDefault(); dropzone.classList.add("is-dragover"); });
+  fileInput?.addEventListener("change", () => {
+    if (attendanceUploadInFlight) return;
+    updateSelectedDoorFile(door.key, fileInput.files?.[0]);
+  });
+  clearBtn?.addEventListener("click", () => {
+    if (attendanceUploadInFlight) return;
+    updateSelectedDoorFile(door.key, null);
+  });
+  dropzone?.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    if (!attendanceUploadInFlight) dropzone.classList.add("is-dragover");
+  });
   dropzone?.addEventListener("dragleave", () => dropzone.classList.remove("is-dragover"));
   dropzone?.addEventListener("drop", (event) => {
     event.preventDefault();
     dropzone.classList.remove("is-dragover");
+    if (attendanceUploadInFlight) return;
     const file = event.dataTransfer?.files?.[0];
     if (file) updateSelectedDoorFile(door.key, file);
   });
@@ -3484,7 +4196,7 @@ for (const door of attendanceDoorConfigs) {
 
 document.querySelector("#attendance-import-form")?.addEventListener("submit", async (event) => {
   event.preventDefault();
-  const submit = event.submitter;
+  if (attendanceUploadInFlight) return;
   const errorEl = document.querySelector("#attendance-import-error");
   setAuthError(errorEl);
   const queue = attendanceDoorConfigs
@@ -3493,31 +4205,67 @@ document.querySelector("#attendance-import-form")?.addEventListener("submit", as
   if (!queue.length) { setAuthError(errorEl, "请至少选择一个门禁记录文件（3楼门禁或4楼门禁）"); return; }
   const oversized = queue.find((entry) => entry.file.size > 10 * 1024 * 1024);
   if (oversized) { setAuthError(errorEl, `${oversized.label} 文件体积不能超过 10 MB`); return; }
-  submit.disabled = true;
+
+  const taskId = ++attendanceUploadTaskId;
+  const ctx = captureSessionContext(true);
+  const controller = new AbortController();
+  attendanceUploadAbort = controller;
+  setAttendanceUploadLocked(true);
+  const isStaleTask = () => !isSessionCurrent(ctx) || taskId !== attendanceUploadTaskId || controller.signal.aborted;
+
   const succeeded = [];
   const failed = [];
   try {
     for (const entry of queue) {
+      if (isStaleTask()) break;
       try {
-        const contentBase64 = arrayBufferToBase64(await entry.file.arrayBuffer());
-        const result = await apiRequest("/attendance/import", {
-          method: "POST",
-          body: JSON.stringify({ fileName: entry.file.name, sourceLabel: entry.label, contentBase64 })
+        const buffer = await entry.file.arrayBuffer();
+        if (isStaleTask()) break;
+        const contentBase64 = arrayBufferToBase64(buffer);
+        const uploadSig = createUploadSignal(controller, 60_000);
+        let result;
+        try {
+          result = await apiRequest("/attendance/import", {
+            method: "POST",
+            signal: uploadSig.signal,
+            body: JSON.stringify({ fileName: entry.file.name, sourceLabel: entry.label, contentBase64 })
+          });
+        } finally {
+          uploadSig.cleanup();
+        }
+        if (isStaleTask()) break;
+        succeeded.push({
+          label: entry.label,
+          rec: result.importRecord,
+          uniquePeopleCount: result.uniquePeopleCount,
+          skippedInvalid: result.skippedInvalid || 0,
+          futureSkippedRows: result.futureSkippedRows || 0,
+          legacyOverlapCount: result.legacyOverlapCount || 0
         });
-        succeeded.push({ label: entry.label, rec: result.importRecord, uniquePeopleCount: result.uniquePeopleCount });
         updateSelectedDoorFile(entry.key, null);
       } catch (error) {
+        if (isStaleTask()) break;
         failed.push({ label: entry.label, message: error.message || "导入失败" });
       }
     }
+    if (isStaleTask()) return;
     if (succeeded.length) {
       const [refreshed] = await Promise.all([refreshStatistics({ resetEventsPage: true }), refreshAuditLogs().catch(() => {})]);
-      const parts = succeeded.map(({ label, rec }) => `${label}新增 ${rec.insertedRows} 条（跳过重复 ${rec.duplicateRows} 条）`);
+      if (isStaleTask()) return;
+      const parts = succeeded.map(({ label, rec, skippedInvalid, futureSkippedRows, legacyOverlapCount }) => {
+        const extras = [];
+        if (skippedInvalid > 0) extras.push(`忽略无效 ${skippedInvalid} 行`);
+        if (futureSkippedRows > 0) extras.push(`隔离未来日期 ${futureSkippedRows} 行`);
+        if (legacyOverlapCount > 0) extras.push(`与旧版「主门禁 · 1号门」重叠 ${legacyOverlapCount} 条，建议核对旧批次`);
+        const suffix = extras.length ? `；${extras.join("，")}` : "";
+        return `${label}新增 ${rec.insertedRows} 条（跳过重复 ${rec.duplicateRows} 条${suffix}）`;
+      });
       if (failed.length) {
         const failMsg = failed.map(({ label, message }) => `${label}失败：${message}`).join("；");
         setAuthError(errorEl, `${parts.join("；")}；${failMsg}`);
         showToast(`${parts.join("；")}；另有部分失败，请查看弹窗提示`, "error");
       } else {
+        setAttendanceUploadLocked(false);
         setAttendanceImportModal(false);
         const summaryMsg = `导入成功：${parts.join("；")}`;
         showToast(refreshed === false ? `${summaryMsg}；统计刷新失败，请点击页面“重试”，无需重复提交` : summaryMsg, refreshed === false ? "error" : "success");
@@ -3528,7 +4276,8 @@ document.querySelector("#attendance-import-form")?.addEventListener("submit", as
       showToast(failMsg || "门禁记录导入失败", "error");
     }
   } finally {
-    submit.disabled = false;
+    if (attendanceUploadAbort === controller) attendanceUploadAbort = null;
+    if (taskId === attendanceUploadTaskId) setAttendanceUploadLocked(false);
   }
 });
 
@@ -3620,37 +4369,64 @@ document.querySelector("#roster-advisor-user")?.addEventListener("change", (even
   const chosen = users.find((u) => u.id === event.target.value);
   const nameInput = document.querySelector("#roster-advisor-name");
   if (chosen && nameInput && !nameInput.value.trim()) nameInput.value = chosen.displayName;
+  const confirmWrap = document.querySelector("#roster-confirm-advisor-wrap");
+  const confirmCheckbox = document.querySelector("#roster-confirm-advisor");
+  if (confirmWrap) {
+    const stillSameAuto = Boolean(
+      editingRoster &&
+      event.target.value &&
+      event.target.value === (editingRosterInitial?.advisorUserId || "") &&
+      editingRoster.advisorUsers?.some((u) => u.id === event.target.value && u.bindingSource !== "explicit")
+    );
+    confirmWrap.hidden = !stillSameAuto;
+    if (!stillSameAuto && confirmCheckbox) confirmCheckbox.checked = false;
+  }
 });
 document.querySelector("#roster-form")?.addEventListener("submit", async (event) => {
   event.preventDefault();
+  const ctx = captureSessionContext(true);
   const submit = event.submitter;
   const errorEl = document.querySelector("#roster-error");
   setAuthError(errorEl);
-  submit.disabled = true;
+  const btnToken = lockActionButton(submit);
   try {
+    const selectedAdvisorUserId = document.querySelector("#roster-advisor-user").value || "";
+    const isEdit = Boolean(editingRoster);
     const payload = {
       studentName: document.querySelector("#roster-student-name").value.trim(),
       studentNo: document.querySelector("#roster-student-no").value.trim(),
       employeeNo: document.querySelector("#roster-employee-no").value.trim(),
       advisorName: document.querySelector("#roster-advisor-name").value.trim(),
-      advisorUserId: document.querySelector("#roster-advisor-user").value || null,
       degreeLevel: document.querySelector("#roster-degree-level").value,
       notes: document.querySelector("#roster-notes").value.trim()
     };
-    const isEdit = Boolean(editingRoster);
+    if (isEdit && Number.isInteger(editingRosterInitial?.version)) {
+      payload.expectedVersion = editingRosterInitial.version;
+    }
+    if (isEdit && editingRosterInitial?.updatedAt) {
+      payload.expectedUpdatedAt = editingRosterInitial.updatedAt;
+    }
+    const confirmCheckbox = document.querySelector("#roster-confirm-advisor");
+    const explicitConfirmChecked = Boolean(confirmCheckbox && confirmCheckbox.checked && selectedAdvisorUserId);
+    if (!isEdit || selectedAdvisorUserId !== (editingRosterInitial?.advisorUserId || "") || explicitConfirmChecked) {
+      payload.advisorUserId = selectedAdvisorUserId || null;
+    }
     await apiRequest(isEdit ? `/attendance/roster/${encodeURIComponent(editingRoster.id)}` : "/attendance/roster", {
       method: isEdit ? "PATCH" : "POST",
       body: JSON.stringify(payload)
     });
+    if (!isSessionCurrent(ctx)) return;
     setRosterModal(false);
     const [refreshed] = await Promise.all([refreshStatistics(), refreshAuditLogs().catch(() => {})]);
+    if (!isSessionCurrent(ctx)) return;
     const msg = isEdit ? "学生名单信息已更新" : "学生已加入考勤名单";
     showToast(refreshed === false ? `${msg}；统计刷新失败，请点击页面“重试”，无需重复提交` : msg, refreshed === false ? "error" : "success");
   } catch (error) {
+    if (!isSessionCurrent(ctx)) return;
     setAuthError(errorEl, error.message || "保存失败");
     showToast(error.message || "保存失败", "error");
   } finally {
-    submit.disabled = false;
+    unlockActionButton(submit, btnToken);
   }
 });
 document.querySelector("#attendance-roster-body")?.addEventListener("click", async (event) => {
@@ -3661,15 +4437,19 @@ document.querySelector("#attendance-roster-body")?.addEventListener("click", asy
     return;
   }
   const delBtn = event.target.closest(".delete-roster-action");
-  if (!delBtn || !window.confirm("确认将该学生从考勤名单中移除？")) return;
-  delBtn.disabled = true;
+  if (!delBtn || !window.confirm("确认将该学生从考勤名单中移除？其历史门禁工号归属将被保留以防考勤错归他人；如误删，可凭原学号、姓名与工号重新导入或新增恢复。")) return;
+  const ctx = captureSessionContext(true);
+  const btnToken = lockActionButton(delBtn);
   try {
     await apiRequest(`/attendance/roster/${encodeURIComponent(delBtn.dataset.rosterId)}`, { method: "DELETE" });
+    if (!isSessionCurrent(ctx)) return;
     const [refreshed] = await Promise.all([refreshStatistics(), refreshAuditLogs().catch(() => {})]);
+    if (!isSessionCurrent(ctx)) return;
     showToast(refreshed === false ? "已从考勤名单移除；统计刷新失败，请点击页面“重试”" : "已从考勤名单移除", refreshed === false ? "error" : "success");
   } catch (error) {
+    if (!isSessionCurrent(ctx)) return;
     showToast(error.message || "删除失败", "error");
-    delBtn.disabled = false;
+    unlockActionButton(delBtn, btnToken);
   }
 });
 
@@ -3686,38 +4466,74 @@ function updateSelectedRosterFile(file) {
 }
 const rosterFileInput = document.querySelector("#roster-import-file");
 const rosterDropzone = document.querySelector("#roster-dropzone");
-rosterFileInput?.addEventListener("change", () => updateSelectedRosterFile(rosterFileInput.files?.[0]));
-rosterDropzone?.addEventListener("dragover", (event) => { event.preventDefault(); rosterDropzone.classList.add("is-dragover"); });
+rosterFileInput?.addEventListener("change", () => {
+  if (rosterUploadInFlight) return;
+  updateSelectedRosterFile(rosterFileInput.files?.[0]);
+});
+rosterDropzone?.addEventListener("dragover", (event) => {
+  event.preventDefault();
+  if (!rosterUploadInFlight) rosterDropzone.classList.add("is-dragover");
+});
 rosterDropzone?.addEventListener("dragleave", () => rosterDropzone.classList.remove("is-dragover"));
 rosterDropzone?.addEventListener("drop", (event) => {
   event.preventDefault();
   rosterDropzone.classList.remove("is-dragover");
+  if (rosterUploadInFlight) return;
   const file = event.dataTransfer?.files?.[0];
   if (file) updateSelectedRosterFile(file);
 });
 document.querySelector("#roster-import-form")?.addEventListener("submit", async (event) => {
   event.preventDefault();
-  const submit = event.submitter;
+  if (rosterUploadInFlight) return;
   const errorEl = document.querySelector("#roster-import-error");
   setAuthError(errorEl);
   const file = selectedRosterFile || rosterFileInput?.files?.[0];
   if (!file) { setAuthError(errorEl, "请先选择学生名单 .xlsx 或 .csv 文件"); return; }
-  submit.disabled = true;
+  if (file.size > 10 * 1024 * 1024) { setAuthError(errorEl, "名单文件体积不能超过 10 MB"); return; }
+
+  const taskId = ++rosterUploadTaskId;
+  const ctx = captureSessionContext(true);
+  const controller = new AbortController();
+  rosterUploadAbort = controller;
+  setRosterUploadLocked(true);
+  const isStaleTask = () => !isSessionCurrent(ctx) || taskId !== rosterUploadTaskId || controller.signal.aborted;
+
   try {
-    const contentBase64 = arrayBufferToBase64(await file.arrayBuffer());
-    const result = await apiRequest("/attendance/roster/import", {
-      method: "POST",
-      body: JSON.stringify({ fileName: file.name, contentBase64 })
-    });
-    setRosterImportModal(false);
+    const buffer = await file.arrayBuffer();
+    if (isStaleTask()) return;
+    const contentBase64 = arrayBufferToBase64(buffer);
+    const uploadSig = createUploadSignal(controller, 60_000);
+    let result;
+    try {
+      result = await apiRequest("/attendance/roster/import", {
+        method: "POST",
+        signal: uploadSig.signal,
+        body: JSON.stringify({ fileName: file.name, contentBase64 })
+      });
+    } finally {
+      uploadSig.cleanup();
+    }
+    if (isStaleTask()) return;
+    const conflictCount = Array.isArray(result.conflicts) ? result.conflicts.length : 0;
     const [refreshed] = await Promise.all([refreshStatistics(), refreshAuditLogs().catch(() => {})]);
-    const msg = `名单导入完成：新增 ${result.inserted} 人，更新 ${result.updated} 人`;
-    showToast(refreshed === false ? `${msg}；统计刷新失败，请点击页面“重试”，无需重复提交` : msg, refreshed === false ? "error" : "success");
+    if (isStaleTask()) return;
+    const msg = `名单导入完成：新增 ${result.inserted} 人，更新 ${result.updated} 人${conflictCount ? `，跳过冲突 ${conflictCount} 条` : ""}`;
+    if (conflictCount) {
+      const conflictNames = result.conflicts.slice(0, 5).map((c) => `${c.studentName}（${c.reason}）`).join("；");
+      setAuthError(errorEl, `${msg}：${conflictNames}`);
+      showToast(`${msg}，请查看弹窗提示补填学号或手动编辑`, "error");
+    } else {
+      setRosterUploadLocked(false);
+      setRosterImportModal(false);
+      showToast(refreshed === false ? `${msg}；统计刷新失败，请点击页面“重试”，无需重复提交` : msg, refreshed === false ? "error" : "success");
+    }
   } catch (error) {
+    if (isStaleTask()) return;
     setAuthError(errorEl, error.message || "名单导入失败");
     showToast(error.message || "名单导入失败", "error");
   } finally {
-    submit.disabled = false;
+    if (rosterUploadAbort === controller) rosterUploadAbort = null;
+    if (taskId === rosterUploadTaskId) setRosterUploadLocked(false);
   }
 });
 
@@ -3767,15 +4583,19 @@ document.querySelector("#attendance-events-next")?.addEventListener("click", asy
 document.querySelector("#attendance-imports-list")?.addEventListener("click", async (event) => {
   const button = event.target.closest(".delete-import-action");
   if (!button || !window.confirm("确认删除该导入批次及其关联的考勤事件记录？")) return;
-  button.disabled = true;
+  const ctx = captureSessionContext(true);
+  const btnToken = lockActionButton(button);
   try {
     const res = await apiRequest(`/attendance/imports/${encodeURIComponent(button.dataset.importId)}`, { method: "DELETE" });
+    if (!isSessionCurrent(ctx)) return;
     const [refreshed] = await Promise.all([refreshStatistics({ resetEventsPage: true }), refreshAuditLogs().catch(() => {})]);
+    if (!isSessionCurrent(ctx)) return;
     const msg = `已删除导入批次（移除 ${res.deletedEvents} 条事件）`;
     showToast(refreshed === false ? `${msg}；统计刷新失败，请点击页面“重试”` : msg, refreshed === false ? "error" : "success");
   } catch (error) {
+    if (!isSessionCurrent(ctx)) return;
     showToast(error.message || "删除导入批次失败", "error");
-    button.disabled = false;
+    unlockActionButton(button, btnToken);
   }
 });
 document.querySelector("#attendance-export-csv")?.addEventListener("click", () => {
@@ -3833,19 +4653,31 @@ guideModal.addEventListener("click", (event) => {
 });
 
 document.querySelector("#update-check").addEventListener("click", async () => {
+  const ctx = captureSessionContext(true);
   const button = document.querySelector("#update-check");
   const label = button.querySelector(".update-check-label");
-  button.disabled = true;
+  const btnToken = lockActionButton(button);
   button.classList.add("is-checking");
   button.setAttribute("aria-busy", "true");
   label.textContent = "正在检查…";
-  try { updateInfo = await apiRequest("/update/check"); renderUpdateCenter(); showToast(updateInfo.updateAvailable ? `发现 v${updateInfo.latestVersion}` : "当前已经是最新版本"); }
-  catch (error) { showToast(error.message || "检查更新失败", "error"); }
+  try {
+    const nextInfo = await apiRequest("/update/check");
+    if (!isSessionCurrent(ctx) || currentUser?.role !== "developer") return;
+    updateInfo = nextInfo;
+    renderUpdateCenter();
+    showToast(updateInfo.updateAvailable ? `发现 v${updateInfo.latestVersion}` : "当前已经是最新版本");
+  }
+  catch (error) {
+    if (!isSessionCurrent(ctx)) return;
+    showToast(error.message || "检查更新失败", "error");
+  }
   finally {
-    button.disabled = false;
-    button.classList.remove("is-checking");
-    button.setAttribute("aria-busy", "false");
-    label.textContent = "检查更新";
+    if (buttonLockOwners.get(button) === btnToken) {
+      unlockActionButton(button, btnToken);
+      button.classList.remove("is-checking");
+      button.setAttribute("aria-busy", "false");
+      label.textContent = "检查更新";
+    }
   }
 });
 document.querySelector("#update-manual-copy").addEventListener("click", async () => {
@@ -3856,9 +4688,22 @@ document.querySelector("#update-manual-copy").addEventListener("click", async ()
 
 document.querySelector("#update-apply").addEventListener("click", async () => {
   if (!updateInfo?.updateAvailable || !window.confirm(`确认备份并升级到 v${updateInfo.latestVersion}？升级期间系统会短暂不可用。`)) return;
-  const button = document.querySelector("#update-apply"); button.disabled = true;
-  try { updateStatus = await apiRequest("/update", { method: "POST", body: JSON.stringify({ version: updateInfo.latestVersion }) }); renderUpdateCenter(); startUpdateStatusPolling(); showToast("升级任务已提交"); }
-  catch (error) { showToast(error.message || "升级任务提交失败", "error"); button.disabled = false; }
+  const ctx = captureSessionContext(true);
+  const button = document.querySelector("#update-apply");
+  const btnToken = lockActionButton(button);
+  try {
+    const nextStatus = await apiRequest("/update", { method: "POST", body: JSON.stringify({ version: updateInfo.latestVersion }) });
+    if (!isSessionCurrent(ctx) || currentUser?.role !== "developer") return;
+    if (typeof updateStatusEpoch === "number") updateStatusEpoch += 1;
+    updateStatus = nextStatus;
+    renderUpdateCenter();
+    startUpdateStatusPolling(); showToast("升级任务已提交");
+  }
+  catch (error) {
+    if (!isSessionCurrent(ctx)) return;
+    showToast(error.message || "升级任务提交失败", "error");
+    unlockActionButton(button, btnToken);
+  }
 });
 
 document.querySelector("#logout-retry").addEventListener("click", logout);
@@ -3876,7 +4721,7 @@ document.querySelector("#login-form").addEventListener("submit", async (event) =
   const epoch = ++authEpoch;
   const submit = event.submitter;
   const errorElement = document.querySelector("#login-error");
-  submit.disabled = true;
+  const btnToken = lockActionButton(submit);
   setAuthError(errorElement);
   try {
     const user = await apiRequest("/auth/login", {
@@ -3894,7 +4739,7 @@ document.querySelector("#login-form").addEventListener("submit", async (event) =
     if (disposed || logoutPending || epoch !== authEpoch) return;
     setAuthError(errorElement, error.status === 502 ? "登录服务暂时不可用" : error.message || "登录失败");
   } finally {
-    submit.disabled = logoutPending;
+    unlockActionButton(submit, btnToken, logoutPending);
   }
 });
 
@@ -3909,7 +4754,7 @@ document.querySelector("#password-change-form").addEventListener("submit", async
     setAuthError(errorElement, "两次输入的新密码不一致");
     return;
   }
-  submit.disabled = true;
+  const btnToken = lockActionButton(submit);
   const epoch = authEpoch;
   try {
     const user = await apiRequest("/auth/change-password", {
@@ -3923,7 +4768,9 @@ document.querySelector("#password-change-form").addEventListener("submit", async
     await refreshAfterMutation("密码已更新", async () => {
       try { await enterApplication(); }
       catch (error) {
-        showLogin("密码已更新，系统数据加载失败，请使用新密码重新登录。");
+        if (!disposed && !logoutPending && epoch === authEpoch && currentUser?.id === user.id) {
+          showLogin("密码已更新，系统数据加载失败，请使用新密码重新登录。");
+        }
         throw error;
       }
     });
@@ -3931,7 +4778,7 @@ document.querySelector("#password-change-form").addEventListener("submit", async
     if (disposed || logoutPending || epoch !== authEpoch) return;
     setAuthError(errorElement, error.message || "密码修改失败");
   } finally {
-    submit.disabled = false;
+    unlockActionButton(submit, btnToken);
   }
 });
 
@@ -3947,7 +4794,7 @@ document.querySelector("#self-password-form").addEventListener("submit", async (
     document.querySelector("#self-confirm-password").focus();
     return;
   }
-  submit.disabled = true;
+  const btnToken = lockActionButton(submit);
   const epoch = authEpoch;
   try {
     const user = await apiRequest("/auth/change-password", {
@@ -3962,7 +4809,7 @@ document.querySelector("#self-password-form").addEventListener("submit", async (
     if (disposed || logoutPending || epoch !== authEpoch) return;
     setAuthError(errorElement, error.message || "密码修改失败");
   } finally {
-    submit.disabled = false;
+    unlockActionButton(submit, btnToken);
   }
 });
 
@@ -3993,6 +4840,7 @@ return {
     if (disposed) return;
     disposed = true;
     stopGreetingRefresh();
+    stopReservationStatusRefresh();
     stopUpdateStatusPolling();
     clearGuidePractice();
     cockpitResizeObserver?.disconnect();

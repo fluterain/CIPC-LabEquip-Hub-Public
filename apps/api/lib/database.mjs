@@ -330,6 +330,7 @@ export function createDatabase(filePath, { seed = true, seedReferenceData = seed
     CREATE INDEX IF NOT EXISTS attendance_events_category_idx ON attendance_events(category, event_date DESC);
     CREATE INDEX IF NOT EXISTS attendance_events_person_idx ON attendance_events(person_name, event_date DESC);
     CREATE INDEX IF NOT EXISTS attendance_events_import_idx ON attendance_events(import_id);
+    CREATE INDEX IF NOT EXISTS attendance_events_source_lookup_idx ON attendance_events(source_label, event_time, minor_type, person_name);
 
     CREATE TABLE IF NOT EXISTS facility_records (
       id TEXT PRIMARY KEY,
@@ -359,6 +360,8 @@ export function createDatabase(filePath, { seed = true, seedReferenceData = seed
       employee_no TEXT NOT NULL DEFAULT '',
       advisor_name TEXT NOT NULL DEFAULT '',
       advisor_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      advisor_binding_status TEXT NOT NULL DEFAULT 'normal' CHECK (advisor_binding_status IN ('normal', 'review_required')),
+      advisor_review_slots TEXT NOT NULL DEFAULT '',
       degree_level TEXT NOT NULL DEFAULT '硕士',
       is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
       notes TEXT NOT NULL DEFAULT '',
@@ -368,6 +371,14 @@ export function createDatabase(filePath, { seed = true, seedReferenceData = seed
 
     CREATE INDEX IF NOT EXISTS attendance_roster_advisor_idx ON attendance_roster(advisor_name, advisor_user_id);
     CREATE INDEX IF NOT EXISTS attendance_roster_name_idx ON attendance_roster(student_name, employee_no);
+
+    CREATE TABLE IF NOT EXISTS attendance_roster_advisors (
+      roster_id TEXT NOT NULL REFERENCES attendance_roster(id) ON DELETE CASCADE,
+      advisor_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      bound_advisor_name TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (roster_id, advisor_user_id)
+    );
+    CREATE INDEX IF NOT EXISTS attendance_roster_advisors_user_idx ON attendance_roster_advisors(advisor_user_id);
   `);
 
   migrateDatabase(database);
@@ -795,6 +806,197 @@ function migrateDatabase(database) {
           CREATE INDEX IF NOT EXISTS attendance_roster_name_idx ON attendance_roster(student_name, employee_no);
         `);
       }
+    },
+    {
+      version: "20261230_attendance_roster_advisors_and_constraints",
+      run() {
+        database.exec(`
+          CREATE INDEX IF NOT EXISTS attendance_events_source_lookup_idx
+          ON attendance_events(source_label, event_time, minor_type, person_name);
+
+          CREATE TABLE IF NOT EXISTS attendance_roster_advisors (
+            roster_id TEXT NOT NULL REFERENCES attendance_roster(id) ON DELETE CASCADE,
+            advisor_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            bound_advisor_name TEXT NOT NULL DEFAULT '',
+            binding_source TEXT NOT NULL DEFAULT 'auto',
+            PRIMARY KEY (roster_id, advisor_user_id)
+          );
+          CREATE INDEX IF NOT EXISTS attendance_roster_advisors_user_idx ON attendance_roster_advisors(advisor_user_id);
+
+          CREATE TABLE IF NOT EXISTS attendance_roster_employee_history (
+            employee_no TEXT NOT NULL,
+            roster_id TEXT NOT NULL,
+            student_name TEXT NOT NULL DEFAULT '',
+            student_no TEXT NOT NULL DEFAULT '',
+            recorded_at TEXT NOT NULL,
+            restore_eligible INTEGER NOT NULL DEFAULT 1,
+            PRIMARY KEY (employee_no, roster_id)
+          );
+          CREATE INDEX IF NOT EXISTS attendance_roster_emp_hist_no_idx ON attendance_roster_employee_history(employee_no);
+
+          CREATE TABLE IF NOT EXISTS attendance_roster_emp_audit_cursor (
+            audit_id TEXT PRIMARY KEY,
+            processed_at TEXT NOT NULL
+          );
+        `);
+
+        const linkCols = database.prepare("PRAGMA table_info(attendance_roster_advisors)").all();
+        if (!linkCols.some((col) => col.name === "bound_advisor_name")) {
+          database.exec("ALTER TABLE attendance_roster_advisors ADD COLUMN bound_advisor_name TEXT NOT NULL DEFAULT ''");
+        }
+        if (!linkCols.some((col) => col.name === "binding_source")) {
+          database.exec("ALTER TABLE attendance_roster_advisors ADD COLUMN binding_source TEXT NOT NULL DEFAULT 'auto'");
+        }
+        const histCols = database.prepare("PRAGMA table_info(attendance_roster_employee_history)").all();
+        if (!histCols.some((col) => col.name === "student_no")) {
+          database.exec("ALTER TABLE attendance_roster_employee_history ADD COLUMN student_no TEXT NOT NULL DEFAULT ''");
+        }
+        if (!histCols.some((col) => col.name === "restore_eligible")) {
+          database.exec("ALTER TABLE attendance_roster_employee_history ADD COLUMN restore_eligible INTEGER NOT NULL DEFAULT 1");
+        }
+        const rosterCols = database.prepare("PRAGMA table_info(attendance_roster)").all();
+        if (!rosterCols.some((col) => col.name === "advisor_binding_status")) {
+          database.exec("ALTER TABLE attendance_roster ADD COLUMN advisor_binding_status TEXT NOT NULL DEFAULT 'normal'");
+        }
+        if (!rosterCols.some((col) => col.name === "advisor_review_slots")) {
+          database.exec("ALTER TABLE attendance_roster ADD COLUMN advisor_review_slots TEXT NOT NULL DEFAULT ''");
+        }
+        if (!rosterCols.some((col) => col.name === "row_version")) {
+          database.exec("ALTER TABLE attendance_roster ADD COLUMN row_version INTEGER NOT NULL DEFAULT 1");
+        }
+
+        // Count across ALL users (active AND inactive) so deactivated explicit owners are never silently transferred to namesake accounts.
+        const allUsers = database.prepare("SELECT id, display_name, is_active FROM users").all();
+        const userById = new Map(allUsers.map((u) => [u.id, u]));
+        const allNameCounts = new Map();
+        for (const u of allUsers) {
+          allNameCounts.set(u.display_name, (allNameCounts.get(u.display_name) || 0) + 1);
+        }
+        const uniqueActiveByName = new Map();
+        for (const u of allUsers) {
+          if (u.is_active && allNameCounts.get(u.display_name) === 1) {
+            uniqueActiveByName.set(u.display_name, u.id);
+          }
+        }
+        const renamedUserIds = new Set();
+        const historicalUserIdsByName = new Map();
+        const recordHistoricalName = (name, uid) => {
+          const clean = String(name || "").trim();
+          if (!clean || !uid) return;
+          if (!historicalUserIdsByName.has(clean)) historicalUserIdsByName.set(clean, new Set());
+          historicalUserIdsByName.get(clean).add(uid);
+        };
+        for (const u of allUsers) {
+          recordHistoricalName(u.display_name, u.id);
+        }
+        try {
+          const userAudits = database.prepare(
+            "SELECT entity_id, action, summary_json FROM audit_logs WHERE entity_type = 'user' AND action IN ('user.create', 'user.update')"
+          ).all();
+          for (const log of userAudits) {
+            try {
+              const summary = JSON.parse(log.summary_json || "{}");
+              if (log.action === "user.create") {
+                recordHistoricalName(summary?.displayName, log.entity_id);
+              } else {
+                const beforeName = summary?.before?.displayName;
+                const afterName = summary?.after?.displayName;
+                recordHistoricalName(beforeName, log.entity_id);
+                recordHistoricalName(afterName, log.entity_id);
+                if (beforeName && afterName && beforeName !== afterName) {
+                  renamedUserIds.add(log.entity_id);
+                }
+              }
+            } catch { /* ignore malformed legacy audit JSON */ }
+          }
+        } catch { /* audit_logs unavailable */ }
+        const hasAnyNamesakeConflict = (name) => {
+          const clean = String(name || "").trim();
+          if (!clean) return false;
+          if ((allNameCounts.get(clean) || 0) > 1) return true;
+          const histSet = historicalUserIdsByName.get(clean);
+          return Boolean(histSet && histSet.size > 1);
+        };
+        for (const [name] of [...uniqueActiveByName.entries()]) {
+          if (hasAnyNamesakeConflict(name)) uniqueActiveByName.delete(name);
+        }
+
+        const insertLink = database.prepare(
+          "INSERT OR IGNORE INTO attendance_roster_advisors (roster_id, advisor_user_id, bound_advisor_name, binding_source) VALUES (?, ?, ?, 'auto')"
+        );
+        const updateLegacyAdvisor = database.prepare(
+          "UPDATE attendance_roster SET advisor_user_id = ?, advisor_binding_status = ?, advisor_review_slots = ? WHERE id = ?"
+        );
+        const rows = database.prepare("SELECT id, advisor_name, advisor_user_id FROM attendance_roster").all();
+        for (const row of rows) {
+          const parts = String(row.advisor_name || "")
+            .split(/[/／、,，;；]+/)
+            .map((part) => part.trim())
+            .filter(Boolean);
+          const uniqueParts = [...new Set(parts)];
+          const boundEntries = new Map(); // userId -> boundAdvisorName
+          const occupiedNames = new Set();
+          let validExplicitId = null;
+          let bindingStatus = "normal";
+          let reviewSlotsJson = "";
+
+          if (row.advisor_user_id) {
+            const explicitUser = userById.get(row.advisor_user_id);
+            const matchesName = explicitUser && (!uniqueParts.length || uniqueParts.includes(explicitUser.display_name));
+            const isLegacyJointExplicit = uniqueParts.length > 1;
+            const explicitWasRenamed = Boolean(explicitUser && renamedUserIds.has(explicitUser.id));
+            const hasNamesakeConflict = Boolean(explicitUser && hasAnyNamesakeConflict(explicitUser.display_name));
+            if (matchesName && !isLegacyJointExplicit && !explicitWasRenamed && !hasNamesakeConflict) {
+              // Single-advisor legacy binding whose account matches the slot name, has no rename history,
+              // and has never shared its display name with another account (current or historical audit).
+              boundEntries.set(explicitUser.id, explicitUser.display_name);
+              occupiedNames.add(explicitUser.display_name);
+              validExplicitId = explicitUser.id;
+            } else {
+              // Legacy joint-advisor records lacked per-slot bound_advisor_name in v1.6.0, or the explicit account
+              // was renamed/mismatched/had current or historical namesake accounts (v1.6.0 auto-picked without confirmation):
+              // conservatively quarantine every current advisor slot individually.
+              bindingStatus = "review_required";
+              reviewSlotsJson = uniqueParts.length ? JSON.stringify(uniqueParts) : "";
+            }
+          }
+          if (bindingStatus === "normal") {
+            const migrationReviewSlots = [];
+            for (const part of uniqueParts) {
+              if (occupiedNames.has(part)) continue;
+              const uniqueId = uniqueActiveByName.get(part);
+              if (uniqueId) {
+                boundEntries.set(uniqueId, part);
+                occupiedNames.add(part);
+              } else if (hasAnyNamesakeConflict(part)) {
+                migrationReviewSlots.push(part);
+              }
+            }
+            if (migrationReviewSlots.length > 0) {
+              bindingStatus = "review_required";
+              reviewSlotsJson = JSON.stringify(migrationReviewSlots);
+            }
+            for (const [uid, boundName] of boundEntries.entries()) {
+              insertLink.run(row.id, uid, boundName);
+            }
+          }
+          const syncedLegacyId = validExplicitId || (boundEntries.size === 1 ? [...boundEntries.keys()][0] : null);
+          updateLegacyAdvisor.run(syncedLegacyId, bindingStatus, reviewSlotsJson, row.id);
+        }
+
+        const dupStudentNos = database.prepare(`
+          SELECT student_no FROM attendance_roster
+          WHERE TRIM(student_no) <> ''
+          GROUP BY student_no HAVING COUNT(*) > 1
+        `).all();
+        if (dupStudentNos.length === 0) {
+          database.exec(`
+            CREATE UNIQUE INDEX IF NOT EXISTS attendance_roster_student_no_unique
+            ON attendance_roster(student_no)
+            WHERE TRIM(student_no) <> ''
+          `);
+        }
+      }
     }
   ];
 
@@ -811,6 +1013,9 @@ function migrateDatabase(database) {
     }
   }
 
+  reconcileAttendanceEmployeeHistory(database);
+  reconcileAttendanceAdvisorLinks(database);
+
   const reconciliationTime = new Date().toISOString();
   database.prepare("UPDATE equipment SET status = 'available', updated_at = ? WHERE status = 'reserved'")
     .run(reconciliationTime);
@@ -824,6 +1029,493 @@ function migrateDatabase(database) {
           AND status IN ('open', 'in_progress')
       )
   `).run(reconciliationTime);
+}
+
+function parseReviewSlotsStrict(rawSlots, bindingStatus, fallbackParts = []) {
+  const fallback = [...new Set(fallbackParts.map((item) => String(item || "").trim()).filter(Boolean))];
+  const text = String(rawSlots ?? "").trim();
+  const isReview = bindingStatus === "review_required";
+  if (!text) {
+    if (isReview && fallback.length > 0) {
+      return { slots: fallback, needsRepair: true };
+    }
+    return { slots: [], needsRepair: false };
+  }
+  try {
+    const parsed = JSON.parse(text);
+    if (!Array.isArray(parsed)) {
+      return { slots: fallback, needsRepair: true };
+    }
+    const validStrings = [];
+    let hasInvalidItem = false;
+    for (const item of parsed) {
+      if (typeof item !== "string") {
+        hasInvalidItem = true;
+        continue;
+      }
+      const trimmed = item.trim();
+      if (!trimmed) {
+        hasInvalidItem = true;
+        continue;
+      }
+      validStrings.push(trimmed);
+    }
+    const uniqueValid = [...new Set(validStrings)];
+    if (hasInvalidItem) {
+      return { slots: [...new Set([...uniqueValid, ...fallback])], needsRepair: true };
+    }
+    if (isReview && uniqueValid.length === 0 && fallback.length > 0) {
+      return { slots: fallback, needsRepair: true };
+    }
+    if (!isReview && uniqueValid.length === 0) {
+      return { slots: [], needsRepair: true };
+    }
+    return { slots: uniqueValid, needsRepair: false };
+  } catch {
+    return { slots: fallback, needsRepair: true };
+  }
+}
+
+function parseBatchImportCouldUpdate(summary) {
+  if (!summary || typeof summary !== "object") return true;
+  if (!Object.hasOwn(summary, "updated")) return true;
+  const updatedCount = Number(summary.updated);
+  return !Number.isFinite(updatedCount) || updatedCount > 0;
+}
+
+function reconcileAttendanceEmployeeHistory(database) {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS attendance_roster_employee_history (
+      employee_no TEXT NOT NULL,
+      roster_id TEXT NOT NULL,
+      student_name TEXT NOT NULL DEFAULT '',
+      student_no TEXT NOT NULL DEFAULT '',
+      recorded_at TEXT NOT NULL,
+      restore_eligible INTEGER NOT NULL DEFAULT 1,
+      PRIMARY KEY (employee_no, roster_id)
+    );
+    CREATE INDEX IF NOT EXISTS attendance_roster_emp_hist_no_idx
+      ON attendance_roster_employee_history(employee_no);
+    CREATE TABLE IF NOT EXISTS attendance_roster_emp_audit_cursor (
+      audit_id TEXT PRIMARY KEY,
+      processed_at TEXT NOT NULL
+    );
+  `);
+  const histCols = database.prepare("PRAGMA table_info(attendance_roster_employee_history)").all();
+  if (!histCols.some((col) => col.name === "student_no")) {
+    database.exec("ALTER TABLE attendance_roster_employee_history ADD COLUMN student_no TEXT NOT NULL DEFAULT ''");
+  }
+  if (!histCols.some((col) => col.name === "restore_eligible")) {
+    database.exec("ALTER TABLE attendance_roster_employee_history ADD COLUMN restore_eligible INTEGER NOT NULL DEFAULT 1");
+  }
+  const rosterCols = database.prepare("PRAGMA table_info(attendance_roster)").all();
+  if (!rosterCols.some((col) => col.name === "row_version")) {
+    database.exec("ALTER TABLE attendance_roster ADD COLUMN row_version INTEGER NOT NULL DEFAULT 1");
+  }
+
+  database.exec("BEGIN IMMEDIATE");
+  try {
+    // 1) Process ONLY unprocessed attendance_roster audit logs (initial v1.6.0 upgrade or rollback-to-v1.6.0 window):
+    //    record any explicitly audited employee_no as non-restorable history and bump row_version on legacy edits.
+    const unprocessedAudits = database.prepare(`
+      SELECT a.id, a.entity_id, a.action, a.summary_json, a.created_at
+      FROM audit_logs a
+      LEFT JOIN attendance_roster_emp_audit_cursor c ON c.audit_id = a.id
+      WHERE a.entity_type = 'attendance_roster' AND c.audit_id IS NULL
+      ORDER BY a.created_at ASC, a.id ASC
+    `).all();
+
+    if (unprocessedAudits.length > 0) {
+      const nowIso = new Date().toISOString();
+      const upsertLegacyHist = database.prepare(`
+        INSERT INTO attendance_roster_employee_history (
+          employee_no, roster_id, student_name, student_no, recorded_at, restore_eligible
+        ) VALUES (?, ?, ?, ?, ?, 0)
+        ON CONFLICT(employee_no, roster_id) DO UPDATE SET
+          student_name = CASE WHEN excluded.student_name <> '' THEN excluded.student_name ELSE attendance_roster_employee_history.student_name END,
+          student_no = CASE WHEN excluded.student_no <> '' THEN excluded.student_no ELSE attendance_roster_employee_history.student_no END,
+          restore_eligible = 0
+        WHERE (excluded.student_name <> '' AND attendance_roster_employee_history.student_name <> excluded.student_name)
+           OR (excluded.student_no <> '' AND attendance_roster_employee_history.student_no <> excluded.student_no)
+           OR attendance_roster_employee_history.restore_eligible <> 0
+      `);
+      const demoteRestoreEligible = database.prepare(
+        "UPDATE attendance_roster_employee_history SET restore_eligible = 0 WHERE roster_id = ? AND restore_eligible <> 0"
+      );
+      const markProcessed = database.prepare(
+        "INSERT OR IGNORE INTO attendance_roster_emp_audit_cursor (audit_id, processed_at) VALUES (?, ?)"
+      );
+      const unprocessedEditedEntityIds = new Set();
+      let hadUnprocessedBatchUpdateImport = false;
+
+      for (const row of unprocessedAudits) {
+        try {
+          const summary = JSON.parse(row.summary_json || "{}");
+          const emp = String(summary?.employeeNo || "").trim();
+          const studentName = String(summary?.studentName || "").trim();
+          const studentNo = String(summary?.studentNo || "").trim();
+          const eventAt = row.created_at || nowIso;
+
+          if (row.action === "attendance_roster.import" && parseBatchImportCouldUpdate(summary)) {
+            hadUnprocessedBatchUpdateImport = true;
+          }
+          if (row.action === "attendance_roster.update" && row.entity_id) {
+            unprocessedEditedEntityIds.add(row.entity_id);
+            demoteRestoreEligible.run(row.entity_id);
+          }
+          if (row.action === "attendance_roster.delete" && row.entity_id) {
+            demoteRestoreEligible.run(row.entity_id);
+          }
+          if (emp && row.entity_id) {
+            upsertLegacyHist.run(emp, row.entity_id, studentName, studentNo, eventAt);
+          }
+        } catch { /* ignore malformed JSON */ }
+        markProcessed.run(row.id, nowIso);
+      }
+
+      if (hadUnprocessedBatchUpdateImport) {
+        database.exec("UPDATE attendance_roster SET row_version = row_version + 1");
+      } else if (unprocessedEditedEntityIds.size > 0) {
+        const bumpVersion = database.prepare("UPDATE attendance_roster SET row_version = row_version + 1 WHERE id = ?");
+        for (const eid of unprocessedEditedEntityIds) bumpVersion.run(eid);
+      }
+    }
+
+    // 2) Authoritative sync of live rows holding non-empty employee_no (zero DB writes on subsequent restarts).
+    const liveWithEmp = database.prepare(`
+      SELECT id, student_name, TRIM(student_no) AS student_no, TRIM(employee_no) AS emp, updated_at
+      FROM attendance_roster
+      WHERE TRIM(employee_no) <> ''
+    `).all();
+    if (liveWithEmp.length > 0) {
+      const existingHistMap = new Map();
+      const histRows = database.prepare(
+        "SELECT employee_no, roster_id, student_name, student_no, restore_eligible FROM attendance_roster_employee_history"
+      ).all();
+      for (const h of histRows) {
+        existingHistMap.set(`${String(h.employee_no || "").trim()}\0${h.roster_id}`, h);
+      }
+      const upsertLiveHist = database.prepare(`
+        INSERT INTO attendance_roster_employee_history (
+          employee_no, roster_id, student_name, student_no, recorded_at, restore_eligible
+        ) VALUES (?, ?, ?, ?, ?, 1)
+        ON CONFLICT(employee_no, roster_id) DO UPDATE SET
+          student_name = excluded.student_name,
+          student_no = excluded.student_no,
+          restore_eligible = 1
+      `);
+      for (const row of liveWithEmp) {
+        const prev = existingHistMap.get(`${row.emp}\0${row.id}`);
+        const unchanged = Boolean(
+          prev &&
+          prev.student_name === row.student_name &&
+          prev.student_no === row.student_no &&
+          Number(prev.restore_eligible) === 1
+        );
+        if (!unchanged) {
+          upsertLiveHist.run(row.emp, row.id, row.student_name, row.student_no, row.updated_at);
+        }
+      }
+    }
+
+    database.exec("COMMIT");
+  } catch (error) {
+    database.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+function reconcileAttendanceAdvisorLinks(database) {
+  const linkCols = database.prepare("PRAGMA table_info(attendance_roster_advisors)").all();
+  if (!linkCols.some((col) => col.name === "binding_source")) {
+    database.exec("ALTER TABLE attendance_roster_advisors ADD COLUMN binding_source TEXT NOT NULL DEFAULT 'auto'");
+  }
+  const rosterCols = database.prepare("PRAGMA table_info(attendance_roster)").all();
+  if (!rosterCols.some((col) => col.name === "row_version")) {
+    database.exec("ALTER TABLE attendance_roster ADD COLUMN row_version INTEGER NOT NULL DEFAULT 1");
+  }
+  // Acquire RESERVED write lock BEFORE reading snapshot so concurrent admin rebindings (e.g. live API vs CLI import)
+  // can never be overwritten by a stale startup-reconciliation snapshot.
+  database.exec("BEGIN IMMEDIATE");
+  try {
+    const rows = database.prepare(
+      "SELECT id, advisor_name, advisor_user_id, advisor_binding_status, advisor_review_slots FROM attendance_roster"
+    ).all();
+    if (!rows.length) {
+      database.exec("COMMIT");
+      return;
+    }
+
+    const allLinks = database.prepare(
+      "SELECT roster_id, advisor_user_id, bound_advisor_name, binding_source FROM attendance_roster_advisors"
+    ).all();
+    const linksByRoster = new Map();
+    for (const link of allLinks) {
+      if (!linksByRoster.has(link.roster_id)) linksByRoster.set(link.roster_id, []);
+      linksByRoster.get(link.roster_id).push(link);
+    }
+
+    const allUsers = database.prepare("SELECT id, display_name, is_active FROM users").all();
+    const userById = new Map(allUsers.map((u) => [u.id, u]));
+    const allNameCounts = new Map();
+    const historicalUserIdsByName = new Map();
+    const recordHistoricalName = (name, uid) => {
+      const clean = String(name || "").trim();
+      if (!clean || !uid) return;
+      if (!historicalUserIdsByName.has(clean)) historicalUserIdsByName.set(clean, new Set());
+      historicalUserIdsByName.get(clean).add(uid);
+    };
+    for (const u of allUsers) {
+      allNameCounts.set(u.display_name, (allNameCounts.get(u.display_name) || 0) + 1);
+      recordHistoricalName(u.display_name, u.id);
+    }
+    const renamedUserIds = new Set();
+    try {
+      const userAudits = database.prepare(
+        "SELECT entity_id, action, summary_json FROM audit_logs WHERE entity_type = 'user' AND action IN ('user.create', 'user.update')"
+      ).all();
+      for (const log of userAudits) {
+        try {
+          const summary = JSON.parse(log.summary_json || "{}");
+          if (log.action === "user.create") {
+            recordHistoricalName(summary?.displayName, log.entity_id);
+          } else {
+            recordHistoricalName(summary?.before?.displayName, log.entity_id);
+            recordHistoricalName(summary?.after?.displayName, log.entity_id);
+            if (summary?.before?.displayName && summary?.after?.displayName && summary.before.displayName !== summary.after.displayName) {
+              renamedUserIds.add(log.entity_id);
+            }
+          }
+        } catch { /* ignore malformed JSON */ }
+      }
+    } catch { /* audit_logs unavailable */ }
+
+    const hasAnyNamesakeConflict = (name) => {
+      const clean = String(name || "").trim();
+      if (!clean) return false;
+      if ((allNameCounts.get(clean) || 0) > 1) return true;
+      const histSet = historicalUserIdsByName.get(clean);
+      return Boolean(histSet && histSet.size > 1);
+    };
+    const uniqueActiveByName = new Map();
+    for (const u of allUsers) {
+      if (u.is_active && !hasAnyNamesakeConflict(u.display_name)) {
+        uniqueActiveByName.set(u.display_name, u.id);
+      }
+    }
+
+    const driftedRows = [];
+    for (const row of rows) {
+      const parts = [...new Set(
+        String(row.advisor_name || "")
+          .split(/[/／、,，;；]+/)
+          .map((part) => part.trim())
+          .filter(Boolean)
+      )];
+      const partSet = new Set(parts);
+      const links = linksByRoster.get(row.id) || [];
+      const linkUserIds = new Set(links.map((l) => l.advisor_user_id));
+      const occupiedLinkSlots = new Set(links.map((l) => l.bound_advisor_name).filter(Boolean));
+
+      const parsedSlots = parseReviewSlotsStrict(row.advisor_review_slots, row.advisor_binding_status || "normal", parts);
+      const existingReviewSlots = parsedSlots.slots;
+      const existingReviewSet = new Set(existingReviewSlots);
+
+      const hasStaleLinkSlot = links.some(
+        (l) =>
+          !l.bound_advisor_name ||
+          !partSet.has(l.bound_advisor_name) ||
+          existingReviewSet.has(l.bound_advisor_name) ||
+          !userById.has(l.advisor_user_id) ||
+          ((l.binding_source || "auto") !== "explicit" && hasAnyNamesakeConflict(l.bound_advisor_name))
+      );
+      const hasClearedAdvisor = parts.length === 0 && (Boolean(row.advisor_user_id) || links.length > 0 || Boolean(row.advisor_review_slots));
+      const hasUnlinkedLegacyUser = Boolean(row.advisor_user_id && !linkUserIds.has(row.advisor_user_id));
+      const hasSingleLinkLegacyMismatch = Boolean(links.length === 1 && row.advisor_user_id !== links[0].advisor_user_id);
+      const hasStaleReviewSlot = parsedSlots.needsRepair || existingReviewSlots.some((s) => !partSet.has(s));
+      const hasStatusMismatch = existingReviewSlots.length > 0 && row.advisor_binding_status !== "review_required";
+      const hasUnreconciledSlot = parts.some((part) => {
+        if (occupiedLinkSlots.has(part) || existingReviewSet.has(part)) return false;
+        if (hasAnyNamesakeConflict(part)) return true;
+        const uniqueId = uniqueActiveByName.get(part);
+        return Boolean(uniqueId && !linkUserIds.has(uniqueId));
+      });
+
+      if (
+        hasStaleLinkSlot ||
+        hasClearedAdvisor ||
+        hasUnlinkedLegacyUser ||
+        hasSingleLinkLegacyMismatch ||
+        hasStaleReviewSlot ||
+        hasStatusMismatch ||
+        hasUnreconciledSlot
+      ) {
+        driftedRows.push({ row, parts, partSet, links, linkUserIds, existingReviewSlots });
+      }
+    }
+    if (!driftedRows.length) {
+      database.exec("COMMIT");
+      return;
+    }
+
+    const deleteLinks = database.prepare("DELETE FROM attendance_roster_advisors WHERE roster_id = ?");
+    const insertLink = database.prepare(
+      "INSERT OR IGNORE INTO attendance_roster_advisors (roster_id, advisor_user_id, bound_advisor_name, binding_source) VALUES (?, ?, ?, ?)"
+    );
+    const updateRoster = database.prepare(
+      "UPDATE attendance_roster SET advisor_user_id = ?, advisor_binding_status = ?, advisor_review_slots = ?, row_version = row_version + 1 WHERE id = ?"
+    );
+
+    const canKeepExistingLink = (link, partSet, reviewSlots) => {
+      const slotName = link.bound_advisor_name || "";
+      if (!slotName || !partSet.has(slotName) || reviewSlots.has(slotName)) return false;
+      if (!userById.has(link.advisor_user_id)) return false;
+      const source = link.binding_source === "explicit" ? "explicit" : "auto";
+      if (source !== "explicit" && hasAnyNamesakeConflict(slotName)) return false;
+      return true;
+    };
+
+    for (const { row, parts, partSet, links, linkUserIds, existingReviewSlots } of driftedRows) {
+      const boundEntries = new Map(); // userId -> { boundName, source }
+      const occupiedSlots = new Set();
+      const reviewSlots = new Set(existingReviewSlots.filter((slot) => partSet.has(slot)));
+      let bindingStatus = "normal";
+      let reviewSlotsJson = "";
+      let nextLegacyId = null;
+
+      if (parts.length === 0) {
+        nextLegacyId = null;
+        bindingStatus = row.advisor_user_id ? "review_required" : "normal";
+        reviewSlotsJson = "";
+      } else if (row.advisor_user_id) {
+        const explicitUser = userById.get(row.advisor_user_id);
+        const existingVerifiedPrimary = links.find(
+          (l) => l.advisor_user_id === row.advisor_user_id && canKeepExistingLink(l, partSet, reviewSlots)
+        );
+        if (existingVerifiedPrimary && explicitUser) {
+          const primarySource = existingVerifiedPrimary.binding_source === "explicit" ? "explicit" : "auto";
+          boundEntries.set(existingVerifiedPrimary.advisor_user_id, {
+            boundName: existingVerifiedPrimary.bound_advisor_name,
+            source: primarySource
+          });
+          occupiedSlots.add(existingVerifiedPrimary.bound_advisor_name);
+          for (const prev of links) {
+            if (!canKeepExistingLink(prev, partSet, reviewSlots)) continue;
+            if (occupiedSlots.has(prev.bound_advisor_name)) continue;
+            boundEntries.set(prev.advisor_user_id, {
+              boundName: prev.bound_advisor_name,
+              source: prev.binding_source === "explicit" ? "explicit" : "auto"
+            });
+            occupiedSlots.add(prev.bound_advisor_name);
+          }
+          for (const part of parts) {
+            if (occupiedSlots.has(part) || reviewSlots.has(part)) continue;
+            const uniqueId = uniqueActiveByName.get(part);
+            if (uniqueId && !boundEntries.has(uniqueId)) {
+              boundEntries.set(uniqueId, { boundName: part, source: "auto" });
+              occupiedSlots.add(part);
+            } else if (hasAnyNamesakeConflict(part)) {
+              reviewSlots.add(part);
+            }
+          }
+          const remainingReview = [...reviewSlots];
+          if (remainingReview.length) {
+            bindingStatus = "review_required";
+            reviewSlotsJson = JSON.stringify(remainingReview);
+          }
+          nextLegacyId = existingVerifiedPrimary.advisor_user_id;
+        } else {
+          const isNewUnlinkedId = !linkUserIds.has(row.advisor_user_id);
+          const matchesName = explicitUser && parts.includes(explicitUser.display_name);
+          const isJointExplicit = parts.length > 1;
+          const explicitWasRenamed = Boolean(explicitUser && renamedUserIds.has(explicitUser.id));
+          const hasNamesakeConflict = Boolean(explicitUser && hasAnyNamesakeConflict(explicitUser.display_name));
+          const conflictsWithExistingOwner = Boolean(
+            explicitUser &&
+            links.some((l) => l.bound_advisor_name === explicitUser.display_name && l.advisor_user_id !== explicitUser.id)
+          );
+          const conflictsWithQuarantine = Boolean(explicitUser && reviewSlots.has(explicitUser.display_name));
+          const prevOwnLink = links.find((l) => l.advisor_user_id === row.advisor_user_id);
+          const isUnconfirmedAutoNamesake = Boolean(
+            hasNamesakeConflict && (!prevOwnLink || prevOwnLink.binding_source !== "explicit")
+          );
+          if (
+            matchesName &&
+            !isJointExplicit &&
+            !explicitWasRenamed &&
+            !(isNewUnlinkedId && hasNamesakeConflict) &&
+            !isUnconfirmedAutoNamesake &&
+            !conflictsWithExistingOwner &&
+            !conflictsWithQuarantine
+          ) {
+            boundEntries.set(explicitUser.id, {
+              boundName: explicitUser.display_name,
+              source: prevOwnLink?.binding_source === "explicit" ? "explicit" : "auto"
+            });
+            occupiedSlots.add(explicitUser.display_name);
+            nextLegacyId = explicitUser.id;
+          } else {
+            bindingStatus = "review_required";
+            reviewSlotsJson = JSON.stringify(parts);
+          }
+        }
+      } else {
+        for (const prev of links) {
+          if (!canKeepExistingLink(prev, partSet, reviewSlots)) continue;
+          if (occupiedSlots.has(prev.bound_advisor_name)) continue;
+          boundEntries.set(prev.advisor_user_id, {
+            boundName: prev.bound_advisor_name,
+            source: prev.binding_source === "explicit" ? "explicit" : "auto"
+          });
+          occupiedSlots.add(prev.bound_advisor_name);
+        }
+        for (const part of parts) {
+          if (occupiedSlots.has(part) || reviewSlots.has(part)) continue;
+          const uniqueId = uniqueActiveByName.get(part);
+          if (uniqueId && !boundEntries.has(uniqueId)) {
+            boundEntries.set(uniqueId, { boundName: part, source: "auto" });
+            occupiedSlots.add(part);
+          } else if (hasAnyNamesakeConflict(part)) {
+            reviewSlots.add(part);
+          }
+        }
+        const remainingReview = [...reviewSlots];
+        if (remainingReview.length) {
+          bindingStatus = "review_required";
+          reviewSlotsJson = JSON.stringify(remainingReview);
+        }
+        nextLegacyId = boundEntries.size === 1 ? [...boundEntries.keys()][0] : null;
+      }
+
+      const currentLinkSig = links
+        .map((l) => `${l.advisor_user_id}\0${l.bound_advisor_name || ""}\0${l.binding_source === "explicit" ? "explicit" : "auto"}`)
+        .sort()
+        .join("\n");
+      const nextLinkSig = [...boundEntries.entries()]
+        .map(([uid, info]) => `${uid}\0${info.boundName || ""}\0${info.source}`)
+        .sort()
+        .join("\n");
+      const linksChanged = currentLinkSig !== nextLinkSig;
+      const rowChanged =
+        (row.advisor_user_id || null) !== (nextLegacyId || null) ||
+        (row.advisor_binding_status || "normal") !== bindingStatus ||
+        String(row.advisor_review_slots || "") !== reviewSlotsJson;
+
+      if (linksChanged) {
+        deleteLinks.run(row.id);
+        for (const [uid, info] of boundEntries.entries()) {
+          insertLink.run(row.id, uid, info.boundName, info.source);
+        }
+      }
+      if (rowChanged) {
+        updateRoster.run(nextLegacyId, bindingStatus, reviewSlotsJson, row.id);
+      }
+    }
+    database.exec("COMMIT");
+  } catch (error) {
+    database.exec("ROLLBACK");
+    throw error;
+  }
 }
 
 function seedDatabase(database, { includeUsers = true } = {}) {

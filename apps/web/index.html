@@ -9,7 +9,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=1.6.0" />
+    <link rel="stylesheet" href="./styles.css?v=1.6.1" />
   </head>
   <body class="auth-pending">
     <a class="skip-link" href="#main-content">跳至主内容</a>
@@ -1018,6 +1018,10 @@
             <label>导师姓名<input id="roster-advisor-name" type="text" maxlength="100" placeholder="例如：王老师" /></label>
             <label>关联导师账号（选填）<select id="roster-advisor-user"><option value="">按导师姓名自动匹配</option></select></label>
           </div>
+          <label id="roster-confirm-advisor-wrap" class="form-checkbox" hidden>
+            <input id="roster-confirm-advisor" type="checkbox" />
+            <span>显式确认当前自动匹配的导师账号（勾选保存后转为人工确认绑定，不受后续同名账号影响）</span>
+          </label>
           <label>备注<input id="roster-notes" type="text" maxlength="500" placeholder="选填" /></label>
           <div class="form-note"><span>i</span><span>关联导师账号或保持导师姓名与账号姓名一致后，该导师登录平台即可直接查看自己名下学生的考勤分表。</span></div>
           <p class="auth-error" id="roster-error" role="alert" hidden></p>
@@ -1031,7 +1035,7 @@
         <div class="modal-header"><div><p class="kicker">ROSTER IMPORT</p><h2 id="roster-import-title">批量导入学生与导师名单</h2></div><button class="icon-button close-roster-import-modal" aria-label="关闭导入名单弹窗" type="button">×</button></div>
         <form id="roster-import-form">
           <div class="upload-dropzone" id="roster-dropzone">
-            <input id="roster-import-file" type="file" accept=".xlsx,.csv" required />
+            <input id="roster-import-file" type="file" accept=".xlsx,.csv" />
             <div class="upload-dropzone-copy">
               <strong>点击选择或拖拽学生名单表格</strong>
               <span id="roster-file-meta">支持 .xlsx / .csv，兼容四列模板（学生姓名、学号、导师姓名、硕士/博士；可选门禁工号、备注）</span>
@@ -1091,8 +1095,8 @@
       </section>
     </div>
     <div class="toast" id="toast" role="status"><span class="toast-check">✓</span><span id="toast-message"></span></div>
-    <script src="./tutorial-api.js?v=1.6.0"></script>
-    <script src="./tutorial.js?v=1.6.0"></script>
-    <script src="./app.js?v=1.6.0"></script>
+    <script src="./tutorial-api.js?v=1.6.1"></script>
+    <script src="./tutorial.js?v=1.6.1"></script>
+    <script src="./app.js?v=1.6.1"></script>
   </body>
 </html>

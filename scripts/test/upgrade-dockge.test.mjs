@@ -86,7 +86,7 @@ st.calls.push(args.join(" "));
 
 if (sub === "ps") {
   if (args.includes("--status") && args.includes("running") && args.includes("--services")) {
-    if (process.env.FAULT_PS_FAIL === "1") {
+    if (process.env.FAULT_PS_FAIL === "1" || (process.env.FAULT_PS_ROLLBACK_FAIL === "1" && st.upCount > 0)) {
       writeState(st);
       console.error("Cannot connect to the Docker daemon at unix:///var/run/docker.sock");
       process.exit(1);
@@ -116,6 +116,15 @@ if (sub === "stop") {
     writeState(st);
     console.error("simulated stop api failure");
     process.exit(1);
+  }
+  if (process.env.FAULT_STOP_ROLLBACK_FAIL === "1" && st.upCount > 0) {
+    writeState(st);
+    console.error("simulated rollback stop failure");
+    process.exit(1);
+  }
+  if (process.env.FAULT_STOP_ROLLBACK_STILL_RUNNING === "1" && st.upCount > 0) {
+    writeState(st);
+    process.exit(0);
   }
   if (targets.includes("web")) st.webRunning = false;
   if (targets.includes("api")) st.apiRunning = false;
@@ -407,6 +416,19 @@ test("normal Dockge upgrade creates verified fresh backup, swaps runtime, preser
   // Recovery point directory preserved with unique name
   const prevDirs = fs.readdirSync(f.stackDir).filter((n) => n.startsWith("runtime.prev-1.5.0-"));
   assert.equal(prevDirs.length, 1);
+  // Read-only reminder when existing nginx.conf.template lacks client_max_body_size
+  assert.match(res.stdout, /client_max_body_size 16m/);
+  f.assertStackFilesAndDbIntact();
+});
+
+test("aborts before switching runtime when DOCKGE_RELEASE_SHA256 does not match tarball", async (t) => {
+  const f = await setupDockgeFixture(t, {
+    extraEnv: { DOCKGE_RELEASE_SHA256: "0".repeat(64) }
+  });
+  const res = await f.run();
+  assert.notEqual(res.status, 0);
+  assert.match(res.stderr, /SHA-256 校验失败/);
+  assert.equal(f.runtimeVersion(), "1.5.0");
   f.assertStackFilesAndDbIntact();
 });
 
@@ -555,4 +577,156 @@ test("blocks concurrent upgrade via atomic lock and refuses to run over an uncle
   assert.equal(fs.existsSync(stateFile), true);
   assert.equal(f.runtimeVersion(), "1.5.0");
   f.assertStackFilesAndDbIntact();
+});
+
+test("nginx.conf.template client_max_body_size quick checker handles standard templates, server inheritance, overrides, comments, and envsubst placeholders", (t) => {
+  const scriptText = fs.readFileSync(UPGRADE_SCRIPT, "utf8");
+  const match = scriptText.match(/python3 - "\$\{STACK_DIR\}\/nginx\.conf\.template" <<'PY'\n([\s\S]*?)\nPY/);
+  assert.ok(match, "Expected embedded Python Nginx checker in upgrade-dockge.sh");
+  const pyCode = match[1];
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lab-nginx-check-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const cases = [
+    ["valid in location /api/", "server {\n  location /api/ {\n    client_max_body_size 16m;\n    proxy_pass http://api:3000;\n  }\n}\n", 0],
+    ["valid inherited from server", "server {\n  client_max_body_size 20m;\n  location /api/ {\n    proxy_pass http://api:3000;\n  }\n}\n", 0],
+    ["valid unlimited 0 in location /api/", "server {\n  location /api/ {\n    client_max_body_size 0;\n  }\n}\n", 0],
+    ["rejects 16m only in /static/", "server {\n  location /static/ {\n    client_max_body_size 16m;\n  }\n  location /api/ {\n    proxy_pass http://api:3000;\n  }\n}\n", 1],
+    ["rejects server 16m overridden to 1m in /api/", "server {\n  client_max_body_size 16m;\n  location /api/ {\n    client_max_body_size 1m;\n  }\n}\n", 1],
+    ["rejects nested /api/attendance/ 1m inside /api/ 16m", "server {\n  location /api/ {\n    client_max_body_size 16m;\n    location /api/attendance/ {\n      client_max_body_size 1m;\n    }\n  }\n}\n", 1],
+    ["allows nested /api/attendance/ inheriting /api/ 16m", "server {\n  location /api/ {\n    client_max_body_size 16m;\n    location /api/attendance/ {\n      proxy_pass http://api:3000;\n    }\n  }\n}\n", 0],
+    ["rejects server 1m when only = /api/health has 16m", "server {\n  client_max_body_size 1m;\n  location / {\n    proxy_pass http://api:3000;\n  }\n  location = /api/health {\n    client_max_body_size 16m;\n  }\n}\n", 1],
+    ["rejects unexpanded include inside /api/ block", "server {\n  client_max_body_size 16m;\n  location /api/ {\n    include /etc/nginx/snippets/limits.conf;\n  }\n}\n", 1],
+    ["rejects outer unexpanded include alongside 16m server block", "include /etc/nginx/conf.d/*.conf;\nserver {\n  client_max_body_size 16m;\n  location /api/ {\n    proxy_pass http://api:3000;\n  }\n}\n", 1],
+    ["ignores include inside unrelated /static/ location when /api/ is 16m", "server {\n  location /static/ {\n    include /etc/nginx/mime.types;\n  }\n  location /api/ {\n    client_max_body_size 16m;\n  }\n}\n", 0],
+    ["allows envsubst ${LAB_IP} and ${LAB_WIFI_CIDR} in standard templates", "server {\n  listen ${LAB_IP}:5255;\n  allow ${LAB_WIFI_CIDR};\n  location /api/ {\n    client_max_body_size 16m;\n  }\n}\n", 0],
+    ["rejects commented out 16m", "server {\n  location /api/ {\n    # client_max_body_size 16m;\n    proxy_pass http://api:3000;\n  }\n}\n", 1]
+  ];
+
+  for (const [label, conf, expectedExit] of cases) {
+    const confPath = path.join(tmpDir, "nginx.conf.template");
+    fs.writeFileSync(confPath, conf, "utf8");
+    const res = spawnSync("python3", ["-c", pyCode, confPath], { encoding: "utf8" });
+    assert.equal(res.status, expectedExit, `${label}: expected exit ${expectedExit}, got ${res.status} (${res.stderr})`);
+  }
+
+  for (const relPath of ["deploy/dockge/nginx.conf.template", "deploy/lan/nginx.conf", "deploy/vps/nginx.conf"]) {
+    const res = spawnSync("python3", ["-c", pyCode, path.join(REPO_ROOT, relPath)], { encoding: "utf8" });
+    assert.equal(res.status, 0, `Real deployment template ${relPath} should pass quick check (${res.stderr})`);
+  }
+});
+
+test("manual recovery validator enforces strict SemVer 2.0.0, mandatory oldVersion, and path boundary identically in script and guide", (t) => {
+  const guidePath = path.join(REPO_ROOT, "docs", "TEACHER_UPGRADE_GUIDE_v1.6.1.md");
+  const guideText = fs.readFileSync(guidePath, "utf8");
+  const docMatch = guideText.match(/python3 - "\$STACK_DIR" "\$STATE_FILE" <<'PY'\n([\s\S]*?)\nPY/);
+  assert.ok(docMatch, "Expected recovery validator Python snippet in TEACHER_UPGRADE_GUIDE_v1.6.1.md");
+  const docPy = docMatch[1];
+
+  // Expand print_manual_recovery_guide through real bash to verify unquoted heredoc escaping!
+  const scriptText = fs.readFileSync(UPGRADE_SCRIPT, "utf8");
+  const fnMatch = scriptText.match(/print_manual_recovery_guide\(\) \{[\s\S]*?\n\}/);
+  assert.ok(fnMatch, "Expected print_manual_recovery_guide in upgrade-dockge.sh");
+  const expandRes = spawnSync("bash", ["-c", `
+    docker() { echo "mock-ps"; }
+    STAGE="simulated"
+    BACKUP_BASENAME=""
+    BACKUP_HOST_DIR=""
+    BACKUP_CONTAINER_PATH=""
+    FAILED_RUNTIME=""
+    STACK_DIR="/opt/stacks/cipc-labequip"
+    STATE_FILE="/opt/stacks/cipc-labequip/.upgrade-dockge-state"
+    PREV_RUNTIME="/opt/stacks/cipc-labequip/runtime.prev-1.6.0-20261230T000000Z"
+    API_HEALTH_URL="http://127.0.0.1:4000/api/health"
+    WEB_HEALTH_URL="http://127.0.0.1:5255/healthz"
+    DATA_HOST_FILE="/var/lib/cipc-labequip-dockge/data/production.sqlite"
+    LOCK_DIR="/opt/stacks/cipc-labequip/.upgrade-dockge.lock"
+    ${fnMatch[0]}
+    print_manual_recovery_guide "simulated"
+  `], { encoding: "utf8" });
+  assert.equal(expandRes.status, 0, expandRes.stderr);
+  const scriptMatch = expandRes.stderr.match(/python3 - "\$STACK_DIR" "\$STATE_FILE" <<'PY'\n([\s\S]*?)\nPY/);
+  assert.ok(scriptMatch, "Expected expanded recovery validator Python snippet in print_manual_recovery_guide output");
+  assert.equal(scriptMatch[1], docPy, "Expanded script validator and guide validator MUST match byte-for-byte");
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lab-recovery-val-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const prevDir = path.join(tmpDir, "runtime.prev-1.6.0-test");
+  fs.mkdirSync(prevDir);
+  const statePath = path.join(tmpDir, ".upgrade-dockge-state");
+
+  const runValidator = (stateObj, pkgVersion) => {
+    fs.writeFileSync(statePath, JSON.stringify(stateObj), "utf8");
+    if (pkgVersion === null) {
+      fs.rmSync(path.join(prevDir, "package.json"), { force: true });
+    } else {
+      fs.writeFileSync(path.join(prevDir, "package.json"), JSON.stringify({ version: pkgVersion }), "utf8");
+    }
+    return spawnSync("python3", ["-c", docPy, tmpDir, statePath], { encoding: "utf8" });
+  };
+
+  for (const validVer of ["1.6.0", "1.6.0-rc.1", "1.6.0+build.1", "1.6.0-rc.1+build.1"]) {
+    const r = runValidator({ prevRuntime: prevDir, oldVersion: validVer }, validVer);
+    assert.equal(r.status, 0, `valid ${validVer}: ${r.stderr}`);
+  }
+  for (const badVer of ["1.6.0.1", "01.2.3", "1.02.3", "1.6.0-01", "v1.6.0", " 1.6.0 ", "1.6.0\n", "1.6.0 "]) {
+    const r = runValidator({ prevRuntime: prevDir, oldVersion: badVer }, "1.6.0");
+    assert.notEqual(r.status, 0, `should reject invalid oldVersion ${JSON.stringify(badVer)}`);
+    const r2 = runValidator({ prevRuntime: prevDir, oldVersion: badVer }, badVer);
+    assert.notEqual(r2.status, 0, `should reject invalid SemVer ${JSON.stringify(badVer)}`);
+  }
+  assert.notEqual(runValidator({ prevRuntime: prevDir }, "1.6.0").status, 0, "should reject missing oldVersion");
+  assert.notEqual(runValidator({ prevRuntime: prevDir, oldVersion: "" }, "1.6.0").status, 0, "should reject empty oldVersion");
+  assert.notEqual(runValidator({ prevRuntime: prevDir, oldVersion: "1.6.0" }, "1.6.1").status, 0, "should reject mismatched version");
+  assert.notEqual(runValidator({ prevRuntime: path.join(tmpDir, "..", "runtime.prev-escape"), oldVersion: "1.6.0" }, "1.6.0").status, 0, "should reject parent escape");
+
+  // P2-02: Both guide and print_manual_recovery_guide MUST document Branch A (intact runtime, no prevRuntime yet)
+  assert.match(guideText, /情况 A（尚未移动旧版目录或旧版已归位/);
+  assert.match(expandRes.stderr, /情况 A（尚未移动旧版目录或旧版已归位/);
+  const branchAMatch = guideText.match(/python3 -c '([^']+)'/);
+  assert.ok(branchAMatch, "Expected Branch A runtime version check command in guide");
+  const rtDir = path.join(tmpDir, "runtime");
+  fs.mkdirSync(rtDir);
+  fs.writeFileSync(statePath, JSON.stringify({ stage: "ALL_STOPPED", oldVersion: "1.6.0" }), "utf8");
+  fs.writeFileSync(path.join(rtDir, "package.json"), JSON.stringify({ version: "1.6.0" }), "utf8");
+  const branchAOk = spawnSync("python3", ["-c", branchAMatch[1], statePath, path.join(rtDir, "package.json")], { encoding: "utf8" });
+  assert.equal(branchAOk.status, 0, branchAOk.stderr);
+  assert.match(branchAOk.stdout, /OK v1\.6\.0/);
+  fs.writeFileSync(path.join(rtDir, "package.json"), JSON.stringify({ version: "1.6.1" }), "utf8");
+  const branchABad = spawnSync("python3", ["-c", branchAMatch[1], statePath, path.join(rtDir, "package.json")], { encoding: "utf8" });
+  assert.notEqual(branchABad.status, 0, "Branch A check must fail when runtime version mismatches oldVersion");
+});
+
+test("stopped-api rollback verifies containers actually stopped and enters ROLLBACK_FAILED if stop or ps check fails", async (t) => {
+  // 1) Normal stopped-api rollback succeeds when stop succeeds and containers are confirmed stopped
+  const okFixture = await setupDockgeFixture(t, {
+    apiRunning: false,
+    webRunning: false,
+    extraEnv: { FAULT_HEALTH_NEW_TIMEOUT: "1" }
+  });
+  const okRes = await okFixture.run(["v1.5.1", "--allow-stopped-api"]);
+  assert.notEqual(okRes.status, 0);
+  assert.match(okRes.stderr, /【结果：升级失败，旧版代码已恢复（服务保持原停止状态）】/);
+  assert.match(okRes.stderr, /已确认 api 与 web 容器均处于停止状态/);
+  assert.equal(okFixture.runtimeVersion(), "1.5.0");
+  assert.equal(okFixture.readMockState().apiRunning, false);
+  assert.equal(okFixture.readMockState().webRunning, false);
+  assert.equal(fs.existsSync(path.join(okFixture.stackDir, ".upgrade-dockge-state")), false);
+
+  // 2) Fault cases: stop fails, containers remain running after stop, or ps fails -> MUST NOT clear state or report stopped!
+  for (const [label, fault] of [
+    ["stop returns non-zero", { FAULT_HEALTH_NEW_TIMEOUT: "1", FAULT_STOP_ROLLBACK_FAIL: "1" }],
+    ["containers remain running after stop", { FAULT_HEALTH_NEW_TIMEOUT: "1", FAULT_STOP_ROLLBACK_STILL_RUNNING: "1" }],
+    ["docker compose ps fails after stop", { FAULT_HEALTH_NEW_TIMEOUT: "1", FAULT_PS_ROLLBACK_FAIL: "1" }]
+  ]) {
+    const f = await setupDockgeFixture(t, { apiRunning: false, webRunning: false, extraEnv: fault });
+    const res = await f.run(["v1.5.1", "--allow-stopped-api"]);
+    assert.notEqual(res.status, 0, label);
+    assert.doesNotMatch(res.stderr, /【结果：升级失败，旧版代码已恢复（服务保持原停止状态）】/, label);
+    assert.match(res.stderr, /【结果：自动恢复失败，需要人工介入】/, label);
+    assert.equal(fs.existsSync(path.join(f.stackDir, ".upgrade-dockge-state")), true, label);
+    const st = JSON.parse(fs.readFileSync(path.join(f.stackDir, ".upgrade-dockge-state"), "utf8"));
+    assert.equal(st.stage, "ROLLBACK_FAILED", label);
+    f.assertStackFilesAndDbIntact();
+  }
 });

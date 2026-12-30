@@ -270,8 +270,17 @@
     }
     const routes = {overview:'overview', cockpit:'cockpit', 'cockpit-7d':'cockpit', 'attendance-report':'attendance', 'equipment-new':'equipment', 'equipment-form':'equipment', 'equipment-saved':'equipment',equipment:'equipment',search:'equipment',detail:'equipment',booking:'equipment',booked:'equipment',calendar:'calendar',mine:'my-reservations',cancelled:'my-reservations',rooms:'meeting-rooms','room-form':'meeting-rooms','room-booked':'meeting-rooms',maintenance:'maintenance','maintenance-form':'maintenance','maintenance-saved':'maintenance',records:'records','procurement-form':'records','procurement-saved':'records','procurement-accepted':'records',members:'members','member-form':'members','member-saved':'members',laboratories:'members','lab-form':'members','lab-edit':'members','lab-saved':'members','lab-updated':'members',upgrade:'update',release:'update','upgrade-ready':'update','upgrade-done':'update'};
     async function prepare(doc,item) {
+      if(item.view==='attendance-report') {
+        doc.querySelector('.nav-item[data-view="cockpit"]')?.click();
+        await new Promise(resolve=>setTimeout(resolve,30));
+        doc.querySelector(controls['range:cockpit-7d'])?.click();
+        await new Promise(resolve=>setTimeout(resolve,30));
+        doc.querySelector(controls['jump:attendance'])?.click();
+        await new Promise(resolve=>setTimeout(resolve,40));
+        return;
+      }
       doc.querySelector(`.nav-item[data-view="${routes[item.view]}"]`).click();
-      if(['cockpit','cockpit-7d','attendance-report'].includes(item.view)) {
+      if(['cockpit','cockpit-7d'].includes(item.view)) {
         await new Promise(resolve=>setTimeout(resolve,30));
       }
       if(item.view==='cockpit-7d') {

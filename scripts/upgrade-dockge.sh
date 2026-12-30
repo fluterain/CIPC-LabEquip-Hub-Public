@@ -9,7 +9,7 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 用法：
-  sudo bash scripts/upgrade-dockge.sh <版本号，例如 v1.6.0> [选项]
+  sudo bash scripts/upgrade-dockge.sh <版本号，例如 v1.6.1> [选项]
 
 选项：
   --allow-stopped-api   仅当确认 api 容器本就处于停止状态且需离线备份升级时显式指定
@@ -27,6 +27,7 @@ usage() {
   DOCKGE_CURL_CONNECT_TIMEOUT  健康检查连接超时秒数（默认 3）
   DOCKGE_CURL_MAX_TIME         健康检查单次请求超时秒数（默认 5）
   DOCKGE_RELEASE_TARBALL       本地发布压缩包路径（离线升级或本地测试时可选）
+  DOCKGE_RELEASE_SHA256        可选：预期发布压缩包 SHA-256 摘要（64 位十六进制），校验不通过则中止升级
 EOF
 }
 
@@ -62,7 +63,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "$VERSION" ]] || [[ ! "$VERSION" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-  echo "请指定有效的正式版本号，例如：sudo bash scripts/upgrade-dockge.sh v1.6.0" >&2
+  echo "请指定有效的正式版本号，例如：sudo bash scripts/upgrade-dockge.sh v1.6.1" >&2
   exit 2
 fi
 
@@ -83,6 +84,11 @@ WEB_INDEX_URL="${WEB_INDEX_URL%/}/"
 BACKUP_HOST_DIR="${DOCKGE_BACKUP_HOST_DIR:-/var/lib/cipc-labequip-dockge/backups}"
 DATA_HOST_FILE="${DOCKGE_DATA_HOST_FILE:-/var/lib/cipc-labequip-dockge/data/production.sqlite}"
 RELEASE_TARBALL="${DOCKGE_RELEASE_TARBALL:-}"
+RELEASE_SHA256="${DOCKGE_RELEASE_SHA256:-}"
+if [[ -n "$RELEASE_SHA256" && ! "$RELEASE_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+  echo "DOCKGE_RELEASE_SHA256 格式无效（需为 64 位十六进制 SHA-256）：${RELEASE_SHA256}" >&2
+  exit 2
+fi
 
 CURL_CONNECT_TIMEOUT="${DOCKGE_CURL_CONNECT_TIMEOUT:-3}"
 CURL_MAX_TIME="${DOCKGE_CURL_MAX_TIME:-5}"
@@ -223,7 +229,9 @@ acquire_lock() {
   FINAL_REPORTED=1
   echo "【结果：升级前中止】检测到并发升级或未清理的升级锁：${LOCK_DIR}" >&2
   echo "  锁信息：${owner_info}" >&2
-  echo "  处理建议：请先确认没有其他 upgrade-dockge.sh 正在执行（ps -ef | grep upgrade-dockge），确认无升级进程且检查 ${STATE_FILE} 后，再清理该锁目录。" >&2
+  echo "  处理建议：请先确认没有其他 upgrade-dockge.sh 正在执行（ps -ef | grep upgrade-dockge）；" >&2
+  echo "    - 若存在 ${STATE_FILE}，请先按老师升级手册「断电/中断现场恢复」停容器、校验并恢复旧版 runtime、使用 docker compose up -d --force-recreate api web 启动并核验健康接口与运行版本后，再清理 ${STATE_FILE} 与 ${LOCK_DIR}；" >&2
+  echo "    - 若不存在 ${STATE_FILE}（仅残留锁目录），请先核验 ${STACK_DIR}/runtime/package.json 与健康接口正常后，再清理 ${LOCK_DIR}。" >&2
   exit 75
 }
 
@@ -264,7 +272,7 @@ check_unclean_state() {
     echo "  1. 查看当前容器状态：cd ${STACK_DIR} && sudo docker compose ps -a" >&2
     echo "  2. 检查 ${STACK_DIR}/runtime 与上方 prevRuntime 目录是否完整；" >&2
     echo "  3. 严禁直接覆盖 ${DATA_HOST_FILE}；如需恢复请先按老师升级手册的“断电/中断现场恢复”章节处理；" >&2
-    echo "  4. 确认服务和 runtime 目录均恢复正常后，再删除 ${STATE_FILE} 并重新执行升级。" >&2
+    echo "  4. 确认服务和 runtime 目录均恢复正常且无运行中的升级进程后，再清理 ${STATE_FILE}（及可能残留的 ${LOCK_DIR}）并重新执行升级。" >&2
     exit 1
   fi
 }
@@ -437,16 +445,58 @@ ${ps_out}
 人工恢复步骤（仅恢复代码，不自动覆盖数据库）：
   1. 进入栈目录并停止异常容器：
        cd "${STACK_DIR}" && sudo docker compose stop web api
-  2. 若 ${STACK_DIR}/runtime 缺失或仍为新版，且旧版目录 ${PREV_RUNTIME:-<旧版目录>} 存在，恢复代码目录：
-       [[ -d "${STACK_DIR}/runtime" ]] && sudo mv "${STACK_DIR}/runtime" "${STACK_DIR}/runtime.broken-$(date -u +%Y%m%dT%H%M%SZ)"
-       sudo mv "${PREV_RUNTIME:-<旧版目录>}" "${STACK_DIR}/runtime"
-  3. 重新启动旧版容器并核对健康状态：
-       sudo docker compose up -d --force-recreate api web
+  2. 分情况恢复旧版代码并启动容器：
+     - 情况 A（尚未移动旧版目录或旧版已归位，${STACK_DIR}/runtime 完整且 package.json 版本等于状态文件 oldVersion，${PREV_RUNTIME:-prevRuntime} 不存在）：
+       无需移动目录；确认 runtime/package.json 版本与状态文件 oldVersion 一致后：
+         python3 -c 'import json,sys; s=json.load(open(sys.argv[1],encoding="utf-8")); p=json.load(open(sys.argv[2],encoding="utf-8")); v,o=p.get("version"),s.get("oldVersion"); assert isinstance(o,str) and o and v==o, f"版本不匹配: {v!r} != {o!r}"; print(f"OK v{v}")' "${STATE_FILE}" "${STACK_DIR}/runtime/package.json"
+       若服务原本处于运行状态，直接重建启动旧版容器：
+         sudo docker compose up -d --force-recreate api web
+       （若原服务器本处于 --allow-stopped-api 停机维护状态且暂不需要对外恢复，只需用 sudo docker compose ps -a 确认 api/web 均已停止，跳过第 3 步健康接口核验直接进入第 5 步清理。）
+     - 情况 B（${STACK_DIR}/runtime 缺失或仍为新版，且旧版恢复点 ${PREV_RUNTIME:-（尚未创建，请勿执行目录移动）} 存在）：执行以下失败即停命令块（先严格校验规范化父目录、package.json 版本格式与 oldVersion 一致性，通过后才移动 runtime 并强制重建启动）：
+       (
+         set -euo pipefail
+         STACK_DIR="${STACK_DIR}"
+         STATE_FILE="${STATE_FILE}"
+         cd "\$STACK_DIR"
+         PREV_RUNTIME="\$(python3 - "\$STACK_DIR" "\$STATE_FILE" <<'PY'
+import json, os, re, sys
+stack = os.path.realpath(sys.argv[1])
+state = json.load(open(sys.argv[2], encoding="utf-8"))
+raw = str(state.get("prevRuntime") or "").strip()
+old_ver = state.get("oldVersion")
+if not raw:
+    sys.exit("恢复点 prevRuntime 为空")
+real_prev = os.path.realpath(raw)
+if os.path.dirname(real_prev) != stack or not os.path.basename(real_prev).startswith("runtime.prev-") or not os.path.isdir(real_prev):
+    sys.exit(f"恢复点路径不合法或不存在：{raw}")
+pkg_path = os.path.join(real_prev, "package.json")
+if not os.path.isfile(pkg_path):
+    sys.exit(f"恢复点缺少 package.json：{real_prev}")
+ver = json.load(open(pkg_path, encoding="utf-8")).get("version")
+semver_re = r"(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-((?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\\+([0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*))?"
+if not isinstance(old_ver, str) or not re.fullmatch(semver_re, old_ver):
+    sys.exit(f"状态文件缺少合法 oldVersion：{old_ver!r}")
+if not isinstance(ver, str) or not re.fullmatch(semver_re, ver):
+    sys.exit(f"恢复点版本号无效：{ver!r}")
+if ver != old_ver:
+    sys.exit(f"恢复点版本 {ver} 与状态文件 oldVersion {old_ver} 不一致")
+print(real_prev)
+PY
+)"
+         if [[ -d "\${STACK_DIR}/runtime" ]]; then
+           sudo mv "\${STACK_DIR}/runtime" "\${STACK_DIR}/runtime.broken-\$(date -u +%Y%m%dT%H%M%SZ)"
+         fi
+         sudo mv "\$PREV_RUNTIME" "\${STACK_DIR}/runtime"
+         sudo docker compose up -d --force-recreate api web
+       )
+  3. 核对旧版健康状态与实际运行版本：
        curl -fsS "${API_HEALTH_URL}" && curl -fsS "${WEB_HEALTH_URL}"
+       sudo docker compose exec -T api node -p "require('/app/package.json').version"
   4. 严禁在未保护现库前直接用旧备份覆盖 ${DATA_HOST_FILE}！
      - 如新版本尚未启动（newCodeStarted=false），现库未受新版影响，只恢复代码即可；
      - 如新版本已启动过且旧版启动后报数据库异常，请先复制保护现库及 -wal/-shm，再联系维护人员评估是否需要从本次备份恢复。
-  5. 确认旧版服务恢复正常后，删除状态文件：sudo rm -f "${STATE_FILE}"
+  5. 确认旧版服务与版本号恢复正常且无运行中的 upgrade-dockge.sh 进程后，清理状态文件与可能残留的锁目录：
+       sudo rm -f "${STATE_FILE}" && sudo rm -rf "${LOCK_DIR}"
 ====================================================================
 EOF
 }
@@ -515,7 +565,10 @@ EOF
   local failed_stage="$STAGE"
   write_state "ROLLBACK_RUNNING" "from=${failed_stage}: ${reason}"
   echo "[恢复] 正在停止容器并切回升级前代码（失败阶段：${failed_stage}，目标恢复版本：v${OLD_VERSION}）..." >&2
-  docker compose stop web api >&2 || true
+  local stop_ok=1
+  if ! docker compose stop web api >&2; then
+    stop_ok=0
+  fi
 
   local dir_ok=1
   case "$failed_stage" in
@@ -554,7 +607,26 @@ EOF
   fi
 
   if [[ "$ALLOW_STOPPED_API" -eq 1 && "$API_WAS_RUNNING" -eq 0 ]]; then
-    # 停机升级模式下，原服务本就处于停止态；核对旧版 runtime/package.json 还原成功即可
+    # 停机升级模式下，原服务本就处于停止态；必须先独立确认 api 与 web 容器均已停止，再核对旧版 runtime/package.json 还原成功
+    if [[ "$stop_ok" -ne 1 ]]; then
+      write_state "ROLLBACK_FAILED" "stopped_mode_stop_failed: ${reason}"
+      FINAL_REPORTED=1
+      print_manual_recovery_guide "停机模式回滚时停止 web/api 容器失败（docker compose stop 返回非零；原升级失败原因：${reason}）"
+      return 1
+    fi
+    local running_after_stop=""
+    if ! running_after_stop="$(get_running_services 2>/dev/null)"; then
+      write_state "ROLLBACK_FAILED" "stopped_mode_ps_check_failed: ${reason}"
+      FINAL_REPORTED=1
+      print_manual_recovery_guide "停机模式回滚后无法查询容器运行状态（docker compose ps 失败；原升级失败原因：${reason}）"
+      return 1
+    fi
+    if printf '%s\n' "$running_after_stop" | grep -Eq '^(api|web)$'; then
+      write_state "ROLLBACK_FAILED" "stopped_mode_containers_still_running: ${reason}"
+      FINAL_REPORTED=1
+      print_manual_recovery_guide "停机模式回滚后检测到 api 或 web 容器仍在运行，未能确认服务处于停止状态（原升级失败原因：${reason}）"
+      return 1
+    fi
     local restored_ver=""
     restored_ver="$(read_pkg_version "${STACK_DIR}/runtime/package.json" 2>/dev/null || true)"
     if [[ "$restored_ver" == "$OLD_VERSION" ]]; then
@@ -563,6 +635,7 @@ EOF
       cat >&2 <<EOF
 【结果：升级失败，旧版代码已恢复（服务保持原停止状态）】
   - 升级失败原因：${reason}
+  - 容器状态核验：已确认 api 与 web 容器均处于停止状态
   - 代码目录已还原为升级前版本：v${OLD_VERSION}
   - 失败新版目录：${FAILED_RUNTIME}（如已切入则已隔离保留）
   - 本次验证备份：${BACKUP_HOST_DIR}/${BACKUP_BASENAME}（容器内 ${BACKUP_CONTAINER_PATH}）
@@ -686,6 +759,24 @@ else
     recover_on_failure "从 GitHub 下载 ${TAG} 发布包失败（${DOWNLOAD_URL}）" || true
     exit 1
   fi
+fi
+
+if [[ -n "$RELEASE_SHA256" ]]; then
+  ACTUAL_SHA256="$(python3 - "$TARBALL" <<'PY'
+import hashlib, sys
+h = hashlib.sha256()
+with open(sys.argv[1], "rb") as f:
+    for chunk in iter(lambda: f.read(65536), b""):
+        h.update(chunk)
+print(h.hexdigest().lower())
+PY
+)"
+  EXPECTED_SHA256="$(printf '%s' "$RELEASE_SHA256" | tr '[:upper:]' '[:lower:]')"
+  if [[ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]]; then
+    recover_on_failure "发布包 SHA-256 校验失败（实际 ${ACTUAL_SHA256}，期望 ${EXPECTED_SHA256}）" || true
+    exit 1
+  fi
+  echo "   - 发布包 SHA-256 校验通过：${ACTUAL_SHA256}"
 fi
 
 if ! tar -xzf "$TARBALL" -C "$WORK_DIR"; then
@@ -852,3 +943,82 @@ echo "✅ 升级完成！当前已验证运行版本：v${EXPECTED_VERSION}（�
 echo "   - 本次验证备份：${BACKUP_HOST_DIR}/${BACKUP_BASENAME}（容器内 ${BACKUP_CONTAINER_PATH}）"
 echo "   - 旧版代码恢复点：${PREV_RUNTIME}"
 echo "   - 验证命令：curl -fsS ${API_HEALTH_URL} && curl -fsS ${WEB_HEALTH_URL}"
+if [[ -f "${STACK_DIR}/nginx.conf.template" ]]; then
+  if ! python3 - "${STACK_DIR}/nginx.conf.template" <<'PY'
+import re, sys
+
+text = open(sys.argv[1], "r", encoding="utf-8", errors="ignore").read()
+# Quick read-only check for standard deployment templates (custom/complex Nginx syntax should be verified manually).
+cleaned = "\n".join(re.sub(r"#.*$", "", line) for line in text.splitlines())
+cleaned = re.sub(r"\$\{[A-Za-z0-9_]+\}", "__VAR__", cleaned)
+MIN_BYTES = 16 * 1024 * 1024
+
+def to_bytes(num, unit):
+    n = int(num)
+    return (1 << 60) if n == 0 else n * {"": 1, "k": 1024, "m": 1024**2, "g": 1024**3}[unit.lower()]
+
+def extract_min_limit(src):
+    matches = re.findall(r"""\bclient_max_body_size\s+["']?([0-9]+)([kKmMgG]?)["']?\s*;""", src)
+    if not matches:
+        return None
+    return min(to_bytes(n, u) for n, u in matches)
+
+def extract_block(src, open_brace_idx):
+    depth = 1
+    i = open_brace_idx + 1
+    while i < len(src) and depth > 0:
+        if src[i] == "{":
+            depth += 1
+        elif src[i] == "}":
+            depth -= 1
+        i += 1
+    return (src[open_brace_idx + 1:i - 1], i) if depth == 0 else (None, len(src))
+
+api_limits = []
+spans_to_strip = []
+last_end = 0
+for m in re.finditer(r"\blocation\b[^{;]*\{", cleaned):
+    if m.start() < last_end:
+        continue
+    body, end_idx = extract_block(cleaned, m.end() - 1)
+    if body is None:
+        sys.exit(1)
+    last_end = end_idx
+    spans_to_strip.append((m.start(), end_idx))
+    header = m.group(0)
+    if re.search(r"""\blocation\s+(?:\^~\s+)?["']?/api(?:/|["'\s{])""", header):
+        if re.search(r"\binclude\s+", body):
+            sys.exit(1)
+        api_limits.append(extract_min_limit(body))
+    elif re.search(r"""\blocation\s+=\s*["']?/api/attendance/(?:import|roster/import)["'\s{]""", header):
+        if re.search(r"\binclude\s+", body):
+            sys.exit(1)
+        api_limits.append(extract_min_limit(body))
+
+# Remove location blocks to inspect inherited server/http-level client_max_body_size cleanly.
+outer_parts = []
+pos = 0
+for start, end in spans_to_strip:
+    if start >= pos:
+        outer_parts.append(cleaned[pos:start])
+        pos = end
+outer_parts.append(cleaned[pos:])
+outer_text = "".join(outer_parts)
+if re.search(r"\binclude\s+", outer_text):
+    sys.exit(1)
+inherited = extract_min_limit(outer_text)
+
+if not api_limits:
+    valid = inherited is not None and inherited >= MIN_BYTES
+else:
+    effs = [lim if lim is not None else inherited for lim in api_limits]
+    valid = all(v is not None and v >= MIN_BYTES for v in effs)
+sys.exit(0 if valid else 1)
+PY
+  then
+    echo ""
+    echo "⚠️  大文件上传提醒：未能确认 ${STACK_DIR}/nginx.conf.template 中 location /api/（或外层 server）已配置 client_max_body_size >= 16m（Nginx 默认仅 1 MB；如含自定义正则 location 或 include 请人工核对）。"
+    echo "   如需支持上传最大 10 MB 的海康门禁表或学生名单，请在 ${STACK_DIR}/nginx.conf.template 的 location /api/ 块中确认配置：client_max_body_size 16m;"
+    echo "   修改后执行：cd ${STACK_DIR} && sudo docker compose up -d --force-recreate --no-deps web"
+  fi
+fi

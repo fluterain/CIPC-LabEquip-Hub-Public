@@ -1326,6 +1326,28 @@ button {
   grid-template-columns: 1fr 1fr;
   gap: 12px;
 }
+.form-checkbox {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #f8f5f1;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+.form-checkbox[hidden] {
+  display: none;
+}
+.form-checkbox input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+  flex: 0 0 auto;
+}
 .form-note {
   display: flex;
   gap: 8px;
@@ -4879,6 +4901,7 @@ body.cockpit-dark .month-detail-type.room {
   border-color: rgba(56, 189, 248, 0.45);
   color: #93d5ff;
 }
+body.cockpit-dark .form-checkbox,
 body.cockpit-dark .form-note,
 body.cockpit-dark .spec-block,
 body.cockpit-dark .temporary-password,
@@ -5952,6 +5975,11 @@ body.cockpit-dark .att-advisor-chip.active {
 .upload-dropzone.is-dragover {
   border-color: var(--orange-action);
   background: var(--orange-light);
+}
+.upload-dropzone.is-locked {
+  opacity: 0.6;
+  pointer-events: none;
+  cursor: wait;
 }
 .upload-dropzone input[type="file"] {
   position: absolute;

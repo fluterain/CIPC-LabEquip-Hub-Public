@@ -10,6 +10,8 @@ const maintenanceTypes = new Set(["repair", "maintenance"]);
 const maintenanceStatuses = new Set(["open", "in_progress", "completed"]);
 const procurementStatuses = new Set(["pending", "accepted", "rejected"]);
 const attendanceCategories = new Set(["attendance_pass", "card_pass", "auth_fail", "device_alert", "device_ops", "exit_button", "door_event"]);
+const MAX_ATTENDANCE_UPLOAD_BYTES = 10 * 1024 * 1024;
+const LEGACY_DEFAULT_SOURCE_LABEL = "主门禁 · 1号门";
 const auditEntityTypes = new Set(["equipment", "reservation", "room_reservation", "maintenance_record", "procurement_record", "user", "meeting_room", "laboratory", "system", "attendance_import", "attendance_roster"]);
 const statusLabels = {
   available: "可用",
@@ -184,6 +186,12 @@ function mapUser(row) {
   };
 }
 
+const ADVISOR_DELIMITER_REGEX = /[/／、,，;；]/;
+
+function hasAdvisorDelimiter(value) {
+  return ADVISOR_DELIMITER_REGEX.test(String(value || ""));
+}
+
 function splitAdvisorNames(value) {
   const names = String(value || "")
     .split(/[/／、,，;；]+/)
@@ -192,11 +200,309 @@ function splitAdvisorNames(value) {
   return [...new Set(names)];
 }
 
-function rosterMatchesAdvisor(item, advisorNameOrId, actorId = null) {
-  if (actorId && item.advisorUserId && item.advisorUserId === actorId) return true;
-  const target = String(advisorNameOrId || "").trim();
+function canonicalAdvisorKey(value) {
+  return splitAdvisorNames(value)
+    .sort((a, b) => a.localeCompare(b, "zh-CN"))
+    .join("\0");
+}
+
+function getDisplayNameIndex(database) {
+  // Include ALL users (active AND inactive) PLUS historical display names from user audit logs
+  // so deactivating or renaming a namesake account never makes another account appear uniquely unambiguous.
+  const rows = database.prepare("SELECT id, display_name, is_active FROM users").all();
+  const allCountsByName = new Map();
+  const historicalUserIdsByName = new Map();
+  const userById = new Map();
+  const recordName = (name, uid) => {
+    const clean = String(name || "").trim();
+    if (!clean || !uid) return;
+    if (!historicalUserIdsByName.has(clean)) historicalUserIdsByName.set(clean, new Set());
+    historicalUserIdsByName.get(clean).add(uid);
+  };
+  for (const row of rows) {
+    userById.set(row.id, row);
+    allCountsByName.set(row.display_name, (allCountsByName.get(row.display_name) || 0) + 1);
+    recordName(row.display_name, row.id);
+  }
+  try {
+    const userAudits = database.prepare(
+      "SELECT entity_id, action, summary_json FROM audit_logs WHERE entity_type = 'user' AND action IN ('user.create', 'user.update')"
+    ).all();
+    for (const log of userAudits) {
+      try {
+        const summary = JSON.parse(log.summary_json || "{}");
+        if (log.action === "user.create") {
+          recordName(summary?.displayName, log.entity_id);
+        } else {
+          recordName(summary?.before?.displayName, log.entity_id);
+          recordName(summary?.after?.displayName, log.entity_id);
+        }
+      } catch { /* ignore malformed audit JSON */ }
+    }
+  } catch { /* audit_logs unavailable */ }
+
+  for (const [name, uidSet] of historicalUserIdsByName.entries()) {
+    const cur = allCountsByName.get(name) || 0;
+    if (uidSet.size > cur) allCountsByName.set(name, uidSet.size);
+  }
+  const uniqueActiveByName = new Map();
+  for (const row of rows) {
+    if (row.is_active && allCountsByName.get(row.display_name) === 1) {
+      uniqueActiveByName.set(row.display_name, row.id);
+    }
+  }
+  return { allCountsByName, uniqueActiveByName, userById };
+}
+
+function syncRosterAdvisorLinksForNames(database, candidateNames = []) {
+  const namesToCheck = [...new Set(candidateNames.map((n) => String(n || "").trim()).filter(Boolean))];
+  if (!namesToCheck.length) return;
+  const targetNameSet = new Set(namesToCheck);
+  const { allCountsByName, uniqueActiveByName } = getDisplayNameIndex(database);
+  const ambiguousNames = new Set(namesToCheck.filter((name) => (allCountsByName.get(name) || 0) > 1));
+
+  const rosterRows = database.prepare(
+    "SELECT id, advisor_name, advisor_user_id, advisor_binding_status, advisor_review_slots FROM attendance_roster WHERE TRIM(advisor_name) <> ''"
+  ).all();
+  if (!rosterRows.length) return;
+
+  const selectLinks = database.prepare(
+    "SELECT advisor_user_id, bound_advisor_name, binding_source FROM attendance_roster_advisors WHERE roster_id = ?"
+  );
+  const deleteSpecificLink = database.prepare(
+    "DELETE FROM attendance_roster_advisors WHERE roster_id = ? AND advisor_user_id = ?"
+  );
+  const insertLink = database.prepare(
+    "INSERT OR IGNORE INTO attendance_roster_advisors (roster_id, advisor_user_id, bound_advisor_name, binding_source) VALUES (?, ?, ?, ?)"
+  );
+  const updateRoster = database.prepare(
+    "UPDATE attendance_roster SET advisor_user_id = ?, advisor_binding_status = ?, advisor_review_slots = ?, updated_at = ?, row_version = row_version + 1 WHERE id = ?"
+  );
+  const nowIso = new Date().toISOString();
+  for (const row of rosterRows) {
+    const parts = splitAdvisorNames(row.advisor_name);
+    const touchedParts = parts.filter((part) => targetNameSet.has(part));
+    if (!touchedParts.length) continue;
+
+    const links = selectLinks.all(row.id);
+    const reviewSlots = new Set(parseReviewSlots(row.advisor_review_slots, row.advisor_binding_status || "normal", parts));
+    let linksChanged = false;
+    let statusChanged = false;
+
+    // 1) Purge unconfirmed auto links and quarantine slots that became ambiguous.
+    const remainingLinks = [];
+    for (const link of links) {
+      const slotName = link.bound_advisor_name || "";
+      if (link.binding_source !== "explicit" && ambiguousNames.has(slotName)) {
+        deleteSpecificLink.run(row.id, link.advisor_user_id);
+        linksChanged = true;
+      } else {
+        remainingLinks.push(link);
+      }
+    }
+    const explicitSlots = new Set(
+      remainingLinks.filter((l) => l.binding_source === "explicit").map((l) => l.bound_advisor_name).filter(Boolean)
+    );
+    for (const part of touchedParts) {
+      if (!ambiguousNames.has(part) || explicitSlots.has(part)) continue;
+      if (!reviewSlots.has(part)) {
+        reviewSlots.add(part);
+        statusChanged = true;
+      }
+    }
+
+    // 2) Materialize auto links immediately for strictly unique active advisor accounts on unbound, non-quarantined slots
+    //    so runtime creation/renaming matches startup reconciliation identically with 0 restart writes (R20-P1-07!).
+    const occupiedSlots = new Set(remainingLinks.map((l) => l.bound_advisor_name).filter(Boolean));
+    const boundUserIds = new Set(remainingLinks.map((l) => l.advisor_user_id));
+    for (const part of touchedParts) {
+      if (occupiedSlots.has(part) || reviewSlots.has(part) || ambiguousNames.has(part)) continue;
+      const uniqueId = uniqueActiveByName.get(part);
+      if (uniqueId && !boundUserIds.has(uniqueId)) {
+        const res = insertLink.run(row.id, uniqueId, part, "auto");
+        if (res.changes > 0) {
+          remainingLinks.push({ advisor_user_id: uniqueId, bound_advisor_name: part, binding_source: "auto" });
+          occupiedSlots.add(part);
+          boundUserIds.add(uniqueId);
+          linksChanged = true;
+        }
+      }
+    }
+
+    const nextAdvisorUserId = row.advisor_user_id && boundUserIds.has(row.advisor_user_id)
+      ? row.advisor_user_id
+      : (remainingLinks.length === 1 ? remainingLinks[0].advisor_user_id : null);
+    const nextBindingStatus = reviewSlots.size > 0
+      ? "review_required"
+      : (row.advisor_binding_status === "review_required" && parts.length === 0 ? "review_required" : "normal");
+    const nextReviewSlots = reviewSlots.size > 0 ? JSON.stringify([...reviewSlots]) : "";
+    const rowFieldsChanged =
+      (row.advisor_user_id || null) !== (nextAdvisorUserId || null) ||
+      (row.advisor_binding_status || "normal") !== nextBindingStatus ||
+      String(row.advisor_review_slots || "") !== nextReviewSlots;
+
+    if (linksChanged || statusChanged || rowFieldsChanged) {
+      updateRoster.run(nextAdvisorUserId, nextBindingStatus, nextReviewSlots, nowIso, row.id);
+    }
+  }
+}
+
+function parseReviewSlots(rawSlots, bindingStatus, fallbackParts = []) {
+  const fallback = [...new Set(fallbackParts.map((item) => String(item || "").trim()).filter(Boolean))];
+  const text = String(rawSlots ?? "").trim();
+  const isReview = bindingStatus === "review_required";
+  if (!text) {
+    return isReview ? fallback : [];
+  }
+  try {
+    const parsed = JSON.parse(text);
+    if (!Array.isArray(parsed)) return fallback;
+    const validStrings = [];
+    let hasInvalidItem = false;
+    for (const item of parsed) {
+      if (typeof item !== "string") {
+        hasInvalidItem = true;
+        continue;
+      }
+      const trimmed = item.trim();
+      if (!trimmed) {
+        hasInvalidItem = true;
+        continue;
+      }
+      validStrings.push(trimmed);
+    }
+    const uniqueValid = [...new Set(validStrings)];
+    if (hasInvalidItem) {
+      return [...new Set([...uniqueValid, ...fallback])];
+    }
+    if (isReview && uniqueValid.length === 0) {
+      return fallback;
+    }
+    return uniqueValid;
+  } catch {
+    return fallback;
+  }
+}
+
+function reconcileAdvisorBindings({
+  existingLinks = [],
+  prevAdvisorName = "",
+  nextAdvisorName = "",
+  existingBindingStatus = "normal",
+  existingReviewSlots = "",
+  explicitUser = null,
+  explicitClearedUserId = null,
+  uniqueActiveByName,
+  allCountsByName = null
+}) {
+  const prevParts = splitAdvisorNames(prevAdvisorName);
+  const nextParts = splitAdvisorNames(nextAdvisorName);
+  const nextPartSet = new Set(nextParts);
+
+  const boundEntries = new Map(); // userId -> { boundName, source }
+  const occupiedSlots = new Set();
+  const reviewSlots = new Set(parseReviewSlots(existingReviewSlots, existingBindingStatus, prevParts.length ? prevParts : nextParts));
+
+  // Confirming an explicit account ONLY resolves that advisor's own slot; other quarantined co-advisor slots remain frozen.
+  if (explicitUser) {
+    boundEntries.set(explicitUser.id, { boundName: explicitUser.display_name, source: "explicit" });
+    occupiedSlots.add(explicitUser.display_name);
+    reviewSlots.delete(explicitUser.display_name);
+  }
+
+  for (const prev of existingLinks) {
+    if (explicitClearedUserId && prev.advisor_user_id === explicitClearedUserId) continue;
+    if (boundEntries.has(prev.advisor_user_id)) continue;
+    const slotName = prev.bound_advisor_name || prev.display_name;
+    if (!slotName || !nextPartSet.has(slotName)) continue;
+    const prevSource = prev.binding_source === "explicit" ? "explicit" : "auto";
+    if (prevSource !== "explicit" && allCountsByName && (allCountsByName.get(slotName) || 0) > 1) {
+      reviewSlots.add(slotName);
+      continue;
+    }
+    if (reviewSlots.has(slotName)) continue;
+    if (occupiedSlots.has(slotName)) continue;
+    boundEntries.set(prev.advisor_user_id, { boundName: slotName, source: prevSource });
+    occupiedSlots.add(slotName);
+  }
+
+  // Prune review slots whose advisor names were genuinely removed from advisor_name.
+  for (const slot of [...reviewSlots]) {
+    if (!nextPartSet.has(slot)) reviewSlots.delete(slot);
+  }
+
+  for (const part of nextParts) {
+    if (occupiedSlots.has(part)) continue;
+    if (reviewSlots.has(part)) continue;
+    const uniqueId = uniqueActiveByName.get(part);
+    if (uniqueId && !boundEntries.has(uniqueId)) {
+      boundEntries.set(uniqueId, { boundName: part, source: "auto" });
+      occupiedSlots.add(part);
+    } else if (allCountsByName && (allCountsByName.get(part) || 0) > 1) {
+      reviewSlots.add(part);
+    }
+  }
+
+  const remainingReviewSlots = [...reviewSlots];
+  const advisorBindingStatus = remainingReviewSlots.length > 0 ? "review_required" : "normal";
+  const advisorReviewSlots = remainingReviewSlots.length > 0 ? JSON.stringify(remainingReviewSlots) : "";
+  const advisorUserId = explicitUser
+    ? explicitUser.id
+    : (boundEntries.size === 1 ? [...boundEntries.keys()][0] : null);
+  return { boundEntries, advisorUserId, advisorBindingStatus, advisorReviewSlots };
+}
+
+function rosterMatchesActor(item, actor, allDisplayNameCounts) {
+  if (!actor?.id || actor.active === false) return false;
+  const advisorParts = splitAdvisorNames(item.advisorName);
+  const rawReviewSlots = Array.isArray(item.advisorReviewSlots) ? item.advisorReviewSlots : [];
+  const reviewSlots = item.advisorBindingStatus === "review_required" && rawReviewSlots.length === 0
+    ? advisorParts
+    : rawReviewSlots;
+  const reviewSlotSet = new Set(reviewSlots);
+  const advisorUsers = Array.isArray(item.advisorUsers)
+    ? item.advisorUsers.filter((u) => {
+        const slotName = u.boundAdvisorName || u.displayName || "";
+        if (slotName && reviewSlotSet.has(slotName)) return false;
+        if (advisorParts.length === 0) {
+          return Boolean(item.advisorUserId && u.id === item.advisorUserId && item.advisorBindingStatus !== "review_required");
+        }
+        return !u.boundAdvisorName || advisorParts.includes(u.boundAdvisorName);
+      })
+    : [];
+  const validLinkIds = advisorUsers.map((u) => u.id).filter(Boolean);
+  const allowLegacySingle = Boolean(
+    item.advisorUserId &&
+    (!Array.isArray(item.advisorUsers) || item.advisorUsers.length === 0) &&
+    item.advisorBindingStatus !== "review_required" &&
+    reviewSlotSet.size === 0
+  );
+  const boundIds = validLinkIds.length ? validLinkIds : (allowLegacySingle ? [item.advisorUserId] : []);
+  if (boundIds.includes(actor.id)) return true;
+
+  const actorName = String(actor.displayName || "").trim();
+  if (!actorName) return false;
+
+  if (reviewSlotSet.has(actorName)) return false;
+  if (item.advisorBindingStatus === "review_required" && reviewSlots.length === 0) return false;
+
+  if (!advisorParts.includes(actorName)) return false;
+
+  // If this single-advisor student is already explicitly bound to another account (even if inactive or renamed), deny fallback.
+  if (advisorParts.length <= 1 && boundIds.length > 0) return false;
+  // If any explicit bound user (active, inactive, or renamed) owns this advisor slot, never grant access to another account.
+  if (advisorUsers.some((u) => u.id !== actor.id && (u.boundAdvisorName === actorName || u.displayName === actorName))) {
+    return false;
+  }
+  // Display-name fallback is only permitted when no duplicate accounts (active OR inactive) share the display name.
+  if (allDisplayNameCounts && (allDisplayNameCounts.get(actorName) || 0) > 1) return false;
+  return true;
+}
+
+function rosterMatchesAdvisorLabel(item, advisorName) {
+  const target = String(advisorName || "").trim();
   if (!target) return false;
-  if (item.advisorUserId === target || item.advisorName === target) return true;
+  if (item.advisorName === target) return true;
   return splitAdvisorNames(item.advisorName).includes(target);
 }
 
@@ -374,15 +680,35 @@ function mapAttendanceEvent(row) {
   };
 }
 
-function mapAttendanceRoster(row) {
+function mapAttendanceRoster(row, boundUsers = []) {
+  const advisorUsers = boundUsers.length
+    ? boundUsers
+    : (row.advisor_user_id
+        ? [{
+            id: row.advisor_user_id,
+            username: row.advisor_username || null,
+            displayName: row.advisor_user_display_name || null,
+            active: row.advisor_user_active === undefined ? true : Boolean(row.advisor_user_active),
+            boundAdvisorName: row.advisor_user_display_name || ""
+          }]
+        : []);
+  const advisorUserIds = [...new Set(advisorUsers.map((u) => u.id).filter(Boolean))];
+  const activeAdvisorUsernames = [...new Set(advisorUsers.filter((u) => u.active !== false).map((u) => u.username).filter(Boolean))];
+  const allAdvisorUsernames = [...new Set(advisorUsers.map((u) => u.username).filter(Boolean))];
   return {
     id: row.id,
     studentName: row.student_name,
     studentNo: row.student_no || "",
     employeeNo: row.employee_no || "",
     advisorName: row.advisor_name || "",
-    advisorUserId: row.advisor_user_id || null,
-    advisorUsername: row.advisor_username || null,
+    advisorUserId: row.advisor_user_id || (advisorUserIds.length === 1 ? advisorUserIds[0] : null),
+    advisorUsername: (activeAdvisorUsernames.length ? activeAdvisorUsernames : allAdvisorUsernames).join(" / ") || row.advisor_username || null,
+    advisorUserIds,
+    advisorUsernames: activeAdvisorUsernames.length ? activeAdvisorUsernames : allAdvisorUsernames,
+    advisorUsers,
+    advisorBindingStatus: row.advisor_binding_status || "normal",
+    advisorReviewSlots: parseReviewSlots(row.advisor_review_slots, row.advisor_binding_status, splitAdvisorNames(row.advisor_name)),
+    version: Number(row.row_version || 1),
     degreeLevel: row.degree_level || "硕士",
     active: Boolean(row.is_active),
     notes: row.notes || "",
@@ -509,14 +835,24 @@ export function createService(database) {
   `;
   const writeAudit = ({ actor, entityType, entityId, action, summary = {} }) => {
     const safeSummary = sanitizeAuditSummary(summary);
+    const auditId = randomUUID();
+    const createdAt = new Date().toISOString();
     database.prepare(`
       INSERT INTO audit_logs (
         id, actor_user_id, actor_display_name, actor_username, entity_type, entity_id, action, summary_json, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
-      randomUUID(), actor?.id || null, actor?.displayName || "", actor?.username || "",
-      entityType, entityId, action, JSON.stringify(safeSummary), new Date().toISOString()
+      auditId, actor?.id || null, actor?.displayName || "", actor?.username || "",
+      entityType, entityId, action, JSON.stringify(safeSummary), createdAt
     );
+    if (entityType === "attendance_roster") {
+      try {
+        database.prepare(
+          "INSERT OR IGNORE INTO attendance_roster_emp_audit_cursor (audit_id, processed_at) VALUES (?, ?)"
+        ).run(auditId, createdAt);
+      } catch { /* legacy test db without cursor table */ }
+    }
+    return auditId;
   };
   const transaction = (operation) => {
     database.exec("BEGIN IMMEDIATE");
@@ -541,6 +877,406 @@ export function createService(database) {
     const user = mapUser(row);
     verifiedCredentials.set(user, { id: row.id, password_hash: row.password_hash, password_salt: row.password_salt });
     return user;
+  };
+
+  const loadAttendanceRoster = ({ includeInactive = false } = {}) => {
+    const rows = database.prepare(`
+      SELECT r.*, u.username AS advisor_username, u.display_name AS advisor_user_display_name, u.is_active AS advisor_user_active
+      FROM attendance_roster r
+      LEFT JOIN users u ON u.id = r.advisor_user_id
+      ${includeInactive ? "" : "WHERE r.is_active = 1"}
+      ORDER BY r.advisor_name, r.student_no, r.student_name
+    `).all();
+    // Preserve ALL bound users (including deactivated accounts) so explicit ownership is never silently transferred on deactivation.
+    const linkRows = database.prepare(`
+      SELECT l.roster_id, l.bound_advisor_name, l.binding_source, u.id, u.username, u.display_name, u.is_active
+      FROM attendance_roster_advisors l
+      JOIN users u ON u.id = l.advisor_user_id
+    `).all();
+    const linksByRoster = new Map();
+    for (const link of linkRows) {
+      if (!linksByRoster.has(link.roster_id)) linksByRoster.set(link.roster_id, []);
+      linksByRoster.get(link.roster_id).push({
+        id: link.id,
+        username: link.username,
+        displayName: link.display_name,
+        active: Boolean(link.is_active),
+        boundAdvisorName: link.bound_advisor_name || link.display_name,
+        bindingSource: link.binding_source === "explicit" ? "explicit" : "auto"
+      });
+    }
+    return rows.map((row) => mapAttendanceRoster(row, linksByRoster.get(row.id) || []));
+  };
+
+  const loadRosterEntryById = (entryId) => {
+    const row = database.prepare(`
+      SELECT r.*, u.username AS advisor_username, u.display_name AS advisor_user_display_name, u.is_active AS advisor_user_active
+      FROM attendance_roster r LEFT JOIN users u ON u.id = r.advisor_user_id WHERE r.id = ?
+    `).get(entryId);
+    if (!row) return null;
+    const links = database.prepare(`
+      SELECT l.bound_advisor_name, l.binding_source, u.id, u.username, u.display_name, u.is_active
+      FROM attendance_roster_advisors l JOIN users u ON u.id = l.advisor_user_id
+      WHERE l.roster_id = ?
+    `).all(entryId).map((u) => ({
+      id: u.id,
+      username: u.username,
+      displayName: u.display_name,
+      active: Boolean(u.is_active),
+      boundAdvisorName: u.bound_advisor_name || u.display_name,
+      bindingSource: u.binding_source === "explicit" ? "explicit" : "auto"
+    }));
+    return mapAttendanceRoster(row, links);
+  };
+
+  const buildAttendanceReport = (filters = {}, actor = null, { includeMatrix = true, fullLabDashboard = false, allowUnrosteredFallback = false } = {}) => {
+    const todayIso = todayInShanghai();
+    const bounds = database.prepare("SELECT MIN(event_date) AS min_date, MAX(event_date) AS max_date FROM attendance_events WHERE event_date <= ?").get(todayIso);
+    const futureEventCount = database.prepare("SELECT COUNT(*) AS count FROM attendance_events WHERE event_date > ?").get(todayIso).count;
+    const latestDate = bounds?.max_date || todayIso;
+    let dateFrom = optionalDate(filters.dateFrom, "开始日期");
+    let dateTo = optionalDate(filters.dateTo, "结束日期");
+    if (filters.month) {
+      const mb = monthBounds(filters.month);
+      if (!mb) throw new AppError(400, "VALIDATION_ERROR", "月份格式需为 YYYY-MM");
+      dateFrom = mb.dateFrom;
+      dateTo = mb.dateTo;
+    }
+    if (!dateFrom && !dateTo) {
+      const defaultMonth = monthBounds(latestDate.slice(0, 7));
+      dateFrom = defaultMonth ? defaultMonth.dateFrom : subtractDaysIso(latestDate, 29);
+      dateTo = latestDate;
+    } else if (dateFrom && !dateTo) {
+      dateTo = latestDate >= dateFrom ? latestDate : dateFrom;
+    } else if (!dateFrom && dateTo) {
+      dateFrom = `${dateTo.slice(0, 7)}-01`;
+    }
+    if (dateFrom > dateTo) throw new AppError(400, "VALIDATION_ERROR", "开始日期不能晚于结束日期");
+
+    const query = String(filters.query || "").trim().toLowerCase();
+    const requestedAdvisor = String(filters.advisor || "").trim();
+    const allRoster = loadAttendanceRoster({ includeInactive: true });
+    const allActiveRoster = allRoster.filter((item) => item.active);
+    const hasRoster = allActiveRoster.length > 0;
+    const isTrueManager = Boolean(actor && ["developer", "admin"].includes(actor.role));
+    const isManager = fullLabDashboard || isTrueManager;
+    const { allCountsByName } = getDisplayNameIndex(database);
+
+    let scope = "all";
+    let advisorLabel = "";
+    let scopedRoster = allActiveRoster;
+    let hasBoundStudents = allActiveRoster.length > 0;
+
+    if (!isManager) {
+      scope = "advisor";
+      scopedRoster = allActiveRoster.filter((item) => rosterMatchesActor(item, actor, allCountsByName));
+      hasBoundStudents = scopedRoster.length > 0;
+      const ownParts = scopedRoster.flatMap((item) => splitAdvisorNames(item.advisorName));
+      advisorLabel = ownParts.includes(actor.displayName)
+        ? actor.displayName
+        : (ownParts[0] || actor.displayName || actor.username || "本人");
+    } else if (requestedAdvisor) {
+      scope = "advisor";
+      advisorLabel = requestedAdvisor;
+      scopedRoster = allActiveRoster.filter((item) => rosterMatchesAdvisorLabel(item, requestedAdvisor));
+      hasBoundStudents = scopedRoster.length > 0;
+    }
+
+    const effectiveDateTo = dateTo > todayIso ? todayIso : dateTo;
+    const rawFacePasses = dateFrom <= effectiveDateTo
+      ? database.prepare(`
+          SELECT * FROM attendance_events
+          WHERE event_date >= ? AND event_date <= ?
+            AND major_type = '事件'
+            AND minor_type LIKE '%人脸认证通过%'
+            AND TRIM(person_name) <> ''
+          ORDER BY event_ts ASC, id ASC
+        `).all(dateFrom, effectiveDateTo)
+      : [];
+
+    const nameCounts = new Map();
+    for (const student of allActiveRoster) {
+      nameCounts.set(student.studentName, (nameCounts.get(student.studentName) || 0) + 1);
+    }
+
+    const statsByRosterId = new Map();
+    for (const student of allActiveRoster) {
+      statsByRosterId.set(student.id, { daysSet: new Set(), passCount: 0, lastSeen: "" });
+    }
+    const unmatchedMap = new Map();
+
+    const historicalOwnersByEmp = new Map();
+    try {
+      const historyRows = database.prepare("SELECT employee_no, roster_id FROM attendance_roster_employee_history").all();
+      for (const h of historyRows) {
+        const emp = String(h.employee_no || "").trim();
+        if (!emp) continue;
+        if (!historicalOwnersByEmp.has(emp)) historicalOwnersByEmp.set(emp, new Set());
+        historicalOwnersByEmp.get(emp).add(h.roster_id);
+      }
+    } catch { /* legacy test db without history table */ }
+
+    if (hasRoster) {
+      for (const ev of rawFacePasses) {
+        const evName = String(ev.person_name || "").trim();
+        const evEmp = String(ev.employee_no || "").trim();
+        let matched = null;
+        let skipNameFallback = false;
+        if (evEmp) {
+          const empOwnersAll = allRoster.filter((s) => s.employeeNo && s.employeeNo === evEmp);
+          const histOwners = historicalOwnersByEmp.get(evEmp);
+          const hasHistoricalOwners = Boolean(histOwners && histOwners.size > 0);
+          if (empOwnersAll.length >= 1 || hasHistoricalOwners) {
+            skipNameFallback = true;
+            const exactMatches = empOwnersAll.filter((s) => s.studentName === evName);
+            const hasOtherHistoricalOwner = Boolean(
+              histOwners && [...histOwners].some((rid) => !empOwnersAll.some((s) => s.id === rid))
+            );
+            if (empOwnersAll.length === 1 && exactMatches.length === 1 && exactMatches[0].active && !hasOtherHistoricalOwner) {
+              matched = exactMatches[0];
+            }
+          }
+        }
+        if (!matched && !skipNameFallback) {
+          const byName = allActiveRoster.filter((s) => !s.employeeNo && s.studentName === evName);
+          if (byName.length === 1 && nameCounts.get(evName) === 1) {
+            matched = byName[0];
+          }
+        }
+        if (matched) {
+          const stat = statsByRosterId.get(matched.id);
+          stat.daysSet.add(ev.event_date);
+          stat.passCount += 1;
+          if (ev.event_time > stat.lastSeen) stat.lastSeen = ev.event_time;
+        } else {
+          const uKey = `${evName}|${evEmp}`;
+          if (!unmatchedMap.has(uKey)) {
+            unmatchedMap.set(uKey, { personName: evName, employeeNo: evEmp, daysSet: new Set(), passCount: 0 });
+          }
+          const u = unmatchedMap.get(uKey);
+          u.daysSet.add(ev.event_date);
+          u.passCount += 1;
+        }
+      }
+    } else if (allowUnrosteredFallback) {
+      const fallbackMap = new Map();
+      for (const ev of rawFacePasses) {
+        if (isTestAttendanceRow(ev)) continue;
+        const evName = String(ev.person_name || "").trim();
+        const evEmp = String(ev.employee_no || "").trim();
+        const ownedHistorically = Boolean(
+          evEmp && (
+            allRoster.some((s) => s.employeeNo && s.employeeNo === evEmp) ||
+            (historicalOwnersByEmp.get(evEmp)?.size || 0) > 0
+          )
+        );
+        if (ownedHistorically) {
+          const uKey = `${evName}|${evEmp}`;
+          if (!unmatchedMap.has(uKey)) {
+            unmatchedMap.set(uKey, { personName: evName, employeeNo: evEmp, daysSet: new Set(), passCount: 0 });
+          }
+          const u = unmatchedMap.get(uKey);
+          u.daysSet.add(ev.event_date);
+          u.passCount += 1;
+          continue;
+        }
+        const key = `${evEmp}|${evName}`;
+        if (!fallbackMap.has(key)) {
+          fallbackMap.set(key, {
+            id: key,
+            studentName: evName,
+            studentNo: "—",
+            employeeNo: evEmp,
+            advisorName: "未分组",
+            advisorUserId: null,
+            degreeLevel: "—",
+            daysSet: new Set(),
+            passCount: 0,
+            lastSeen: ""
+          });
+        }
+        const rec = fallbackMap.get(key);
+        rec.daysSet.add(ev.event_date);
+        rec.passCount += 1;
+        if (ev.event_time > rec.lastSeen) rec.lastSeen = ev.event_time;
+      }
+      scopedRoster = [...fallbackMap.values()];
+      for (const rec of scopedRoster) {
+        statsByRosterId.set(rec.id, { daysSet: rec.daysSet, passCount: rec.passCount, lastSeen: rec.lastSeen });
+      }
+    }
+
+    const advisorNames = [...new Set(allActiveRoster.flatMap((item) => splitAdvisorNames(item.advisorName)))].sort((a, b) => a.localeCompare(b, "zh-CN"));
+    const filteredRoster = query
+      ? scopedRoster.filter((s) => [s.studentName, s.studentNo, s.employeeNo, s.advisorName, s.degreeLevel].some((v) => String(v || "").toLowerCase().includes(query)))
+      : scopedRoster;
+
+    const students = filteredRoster
+      .map((student) => {
+        const stat = statsByRosterId.get(student.id) || { daysSet: new Set(), passCount: 0, lastSeen: "" };
+        const dates = [...stat.daysSet].sort();
+        return {
+          id: student.id,
+          studentName: student.studentName,
+          studentNo: student.studentNo || "—",
+          employeeNo: student.employeeNo || "—",
+          advisorName: student.advisorName || "未分配",
+          advisorUserId: student.advisorUserId || null,
+          degreeLevel: student.degreeLevel || "—",
+          daysCount: dates.length,
+          passCount: stat.passCount,
+          dates,
+          datesDisplay: dates.length ? dates.map((d) => d.slice(5)).join("、") : "—",
+          lastSeen: stat.lastSeen || ""
+        };
+      })
+      .sort((a, b) => b.daysCount - a.daysCount || b.passCount - a.passCount || a.studentName.localeCompare(b.studentName, "zh-CN"));
+
+    const rosterCount = students.length;
+    const presentCount = students.filter((s) => s.daysCount > 0).length;
+    const zeroCount = rosterCount - presentCount;
+    const personDays = students.reduce((sum, s) => sum + s.daysCount, 0);
+    const presentRate = rosterCount ? Number(((presentCount / rosterCount) * 100).toFixed(1)) : 0;
+
+    const totalCalendarDays = (Date.parse(dateTo) - Date.parse(dateFrom)) / 86400000 + 1;
+    const dailyTrendAvailable = totalCalendarDays <= 3660;
+    const allDays = dailyTrendAvailable ? enumerateDateRange(dateFrom, dateTo) : [];
+    const matrixAvailable = allDays.length > 0 && totalCalendarDays * rosterCount <= 1_000_000;
+    const countsByDate = new Map();
+    for (const student of students) {
+      for (const day of student.dates) countsByDate.set(day, (countsByDate.get(day) || 0) + 1);
+    }
+    const dailyPersonDays = allDays.map((date) => ({ date, count: countsByDate.get(date) || 0 }));
+    const monthGroupsMap = new Map();
+    for (const d of includeMatrix && matrixAvailable ? allDays : []) {
+      const key = d.slice(0, 7);
+      if (!monthGroupsMap.has(key)) monthGroupsMap.set(key, []);
+      monthGroupsMap.get(key).push(d);
+    }
+
+    const months = [...monthGroupsMap.entries()].map(([monthKey, days]) => {
+      const [year, month] = monthKey.split("-");
+      const dailyTotals = days.map(() => 0);
+      const rows = students.map((student) => {
+        const dateSet = new Set(student.dates);
+        let rowTotal = 0;
+        const cells = days.map((day, idx) => {
+          const present = dateSet.has(day);
+          if (present) {
+            rowTotal += 1;
+            dailyTotals[idx] += 1;
+          }
+          return present;
+        });
+        return { id: student.id, studentName: student.studentName, advisorName: student.advisorName, cells, total: rowTotal };
+      });
+      const grandTotal = dailyTotals.reduce((a, b) => a + b, 0);
+      return {
+        monthKey,
+        label: `${year} 年 ${Number(month)} 月`,
+        days: days.map((d) => ({ date: d, dayLabel: d.slice(8, 10) })),
+        rows,
+        dailyTotals,
+        grandTotal
+      };
+    });
+
+    const advMap = new Map();
+    for (const student of students) {
+      const keys = scope === "advisor" && advisorLabel
+        ? [advisorLabel]
+        : (() => {
+            const parts = splitAdvisorNames(student.advisorName);
+            return parts.length ? parts : ["未分配"];
+          })();
+      for (const key of keys) {
+        if (!advMap.has(key)) advMap.set(key, { advisorName: key, rosterCount: 0, presentCount: 0, zeroCount: 0, personDays: 0 });
+        const grp = advMap.get(key);
+        grp.rosterCount += 1;
+        if (student.daysCount > 0) grp.presentCount += 1;
+        else grp.zeroCount += 1;
+        grp.personDays += student.daysCount;
+      }
+    }
+    const advisorBreakdown = [...advMap.values()]
+      .map((grp) => ({
+        ...grp,
+        presentRate: grp.rosterCount ? Number(((grp.presentCount / grp.rosterCount) * 100).toFixed(1)) : 0
+      }))
+      .sort((a, b) => b.personDays - a.personDays || a.advisorName.localeCompare(b.advisorName, "zh-CN"));
+
+    const allAdvMap = new Map();
+    for (const student of allActiveRoster) {
+      const stat = statsByRosterId.get(student.id) || { daysSet: new Set() };
+      const daysCount = stat.daysSet.size;
+      const parts = splitAdvisorNames(student.advisorName);
+      const keys = parts.length ? parts : ["未分配"];
+      for (const key of keys) {
+        if (!allAdvMap.has(key)) allAdvMap.set(key, { advisorName: key, rosterCount: 0, presentCount: 0, zeroCount: 0, personDays: 0 });
+        const grp = allAdvMap.get(key);
+        grp.rosterCount += 1;
+        if (daysCount > 0) grp.presentCount += 1;
+        else grp.zeroCount += 1;
+        grp.personDays += daysCount;
+      }
+    }
+    const allAdvisorSummaries = [...allAdvMap.values()]
+      .map((grp) => ({
+        ...grp,
+        presentRate: grp.rosterCount ? Number(((grp.presentCount / grp.rosterCount) * 100).toFixed(1)) : 0
+      }))
+      .sort((a, b) => b.personDays - a.personDays || b.rosterCount - a.rosterCount || a.advisorName.localeCompare(b.advisorName, "zh-CN"));
+
+    let defaultAdvisor = "";
+    if (actor && hasRoster) {
+      const matchedOwn = allActiveRoster.find((item) => rosterMatchesActor(item, actor, allCountsByName));
+      if (matchedOwn) {
+        const parts = splitAdvisorNames(matchedOwn.advisorName);
+        defaultAdvisor = parts.includes(actor.displayName) ? actor.displayName : (parts[0] || matchedOwn.advisorName);
+      }
+    }
+    if (!defaultAdvisor && allAdvisorSummaries.length) {
+      defaultAdvisor = allAdvisorSummaries[0].advisorName;
+    }
+
+    const unmatchedPeople = scope === "all"
+      ? [...unmatchedMap.values()]
+        .map((item) => ({ personName: item.personName, employeeNo: item.employeeNo, daysCount: item.daysSet.size, passCount: item.passCount }))
+        .sort((a, b) => b.passCount - a.passCount)
+      : [];
+
+    const availableMonths = [...new Set(
+      database.prepare("SELECT DISTINCT substr(event_date, 1, 7) AS m FROM attendance_events WHERE event_date <= ? ORDER BY m DESC").all(todayIso).map((r) => r.m).filter(Boolean)
+    )];
+
+    return {
+      scope,
+      isManager,
+      hasRoster,
+      hasBoundStudents,
+      advisorLabel,
+      defaultAdvisor: isManager ? defaultAdvisor : advisorLabel,
+      reportTitle: scope === "advisor" ? `${advisorLabel} · 导师分表` : "管理总表",
+      range: {
+        dateFrom,
+        dateTo,
+        totalCalendarDays,
+        matrixAvailable,
+        dailyTrendAvailable,
+        datasetMinDate: bounds?.min_date || "",
+        datasetMaxDate: bounds?.max_date || "",
+        futureEventCount,
+        availableMonths
+      },
+      advisors: isManager ? advisorNames : [],
+      allAdvisorSummaries: isManager ? allAdvisorSummaries : [],
+      summary: { rosterCount, presentCount, zeroCount, personDays, presentRate },
+      students,
+      months,
+      dailyPersonDays,
+      advisorBreakdown: isManager ? advisorBreakdown : [],
+      unmatchedPeople: isManager ? unmatchedPeople : []
+    };
   };
 
   return {
@@ -739,8 +1475,14 @@ export function createService(database) {
       if (dateFrom && dateTo && dateFrom > dateTo) throw new AppError(400, "VALIDATION_ERROR", "开始日期不能晚于结束日期");
       const clauses = [];
       const values = [];
-      if (!isManager) { clauses.push("actor_user_id = ?"); values.push(actor.id); }
-      else if (actorId) { clauses.push("actor_user_id = ?"); values.push(actorId); }
+      if (!isManager) {
+        clauses.push("actor_user_id = ?");
+        values.push(actor.id);
+        clauses.push("entity_type NOT IN ('attendance_roster', 'attendance_import')");
+      } else if (actorId) {
+        clauses.push("actor_user_id = ?");
+        values.push(actorId);
+      }
       if (action) { clauses.push("action = ?"); values.push(action); }
       if (entityType) { clauses.push("entity_type = ?"); values.push(entityType); }
       if (dateFrom) { clauses.push("created_at >= ?"); values.push(shanghaiDateBoundary(dateFrom)); }
@@ -780,6 +1522,7 @@ export function createService(database) {
           ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?)
           `).run(id, username, displayName, role, laboratoryId, password.hash, password.salt, now, now);
           writeAudit({ actor, entityType: "user", entityId: id, action: "user.create", summary: { username, displayName, role, laboratoryId } });
+          syncRosterAdvisorLinksForNames(database, [displayName]);
           return mapUser(database.prepare(`${userSelect} WHERE u.id = ?`).get(id));
         });
       } catch (error) {
@@ -829,6 +1572,7 @@ export function createService(database) {
               after: { username, displayName, role, laboratoryId }
             }
           });
+          syncRosterAdvisorLinksForNames(database, [target.display_name, displayName]);
           return mapUser(database.prepare(`${userSelect} WHERE u.id = ?`).get(target.id));
         });
       } catch (error) {
@@ -1528,12 +2272,15 @@ export function createService(database) {
       const fileName = requiredText(input.fileName, "文件名", 200);
       const sourceLabel = typeof input.sourceLabel === "string" && input.sourceLabel.trim()
         ? input.sourceLabel.trim().slice(0, 80)
-        : "主门禁 · 1号门";
+        : LEGACY_DEFAULT_SOURCE_LABEL;
       const base64 = typeof input.contentBase64 === "string" ? input.contentBase64.trim() : "";
       if (!base64) throw new AppError(400, "VALIDATION_ERROR", "上传文件内容不能为空");
-      if (base64.length > 14_000_000) throw new AppError(413, "PAYLOAD_TOO_LARGE", "考勤表格文件不能超过 10 MB");
+      if (base64.length > 14_500_000) throw new AppError(413, "PAYLOAD_TOO_LARGE", "考勤表格文件不能超过 10 MB");
       const buffer = Buffer.from(base64, "base64");
       if (!buffer.length) throw new AppError(400, "VALIDATION_ERROR", "上传文件内容解码失败");
+      if (buffer.length > MAX_ATTENDANCE_UPLOAD_BYTES) {
+        throw new AppError(413, "PAYLOAD_TOO_LARGE", "考勤表格文件不能超过 10 MB");
+      }
 
       let parsed;
       try {
@@ -1542,9 +2289,23 @@ export function createService(database) {
         throw new AppError(400, "INVALID_SPREADSHEET", error.message || "考勤表格解析失败");
       }
 
+      const todayIso = todayInShanghai();
+      const validRecords = [];
+      let futureSkippedRows = 0;
+      for (const item of parsed.records) {
+        if (item.eventDate > todayIso) {
+          futureSkippedRows += 1;
+          continue;
+        }
+        validRecords.push(item);
+      }
+      if (!validRecords.length) {
+        throw new AppError(400, "INVALID_SPREADSHEET", "表格中全部为晚于今天的异常未来日期记录，请核对门禁终端时钟后重新导出");
+      }
+
       const importId = randomUUID();
       const nowIso = new Date().toISOString();
-      const dates = parsed.records.map((item) => item.eventDate).sort();
+      const dates = validRecords.map((item) => item.eventDate).sort();
       const dateFrom = dates[0] || "";
       const dateTo = dates[dates.length - 1] || "";
 
@@ -1555,7 +2316,7 @@ export function createService(database) {
             date_from, date_to, uploaded_by_user_id, uploaded_by_name, created_at
           ) VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)
         `).run(
-          importId, fileName, parsed.sheetName || "", sourceLabel, parsed.records.length, parsed.skippedInvalid,
+          importId, fileName, parsed.sheetName || "", sourceLabel, validRecords.length, parsed.skippedInvalid + futureSkippedRows,
           dateFrom, dateTo, actor?.id || null, actor?.displayName || "", nowIso
         );
 
@@ -1566,14 +2327,24 @@ export function createService(database) {
             remote_host, door_no, reader_no, direction, attendance_state, serial_no, created_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `);
+        const hasLegacySource = sourceLabel !== LEGACY_DEFAULT_SOURCE_LABEL
+          && Boolean(database.prepare("SELECT 1 FROM attendance_events WHERE source_label = ? LIMIT 1").get(LEGACY_DEFAULT_SOURCE_LABEL));
+        const checkLegacyOverlap = hasLegacySource
+          ? database.prepare(`
+              SELECT 1 FROM attendance_events
+              WHERE source_label = ? AND event_time = ? AND minor_type = ? AND person_name = ?
+              LIMIT 1
+            `)
+          : null;
 
         let insertedRows = 0;
         let duplicateRows = 0;
+        let legacyOverlapCount = 0;
         let passCount = 0;
         let alertCount = 0;
         const people = new Set();
 
-        for (const item of parsed.records) {
+        for (const item of validRecords) {
           const dedupeSeed = item.serialNo
             ? `${sourceLabel}|s:${item.serialNo}|${item.eventTime}|${item.minorType}`
             : `${sourceLabel}|${item.eventTime}|${item.minorType}|${item.employeeNo}|${item.personName}|${item.cardNo}|${item.doorNo}`;
@@ -1583,8 +2354,14 @@ export function createService(database) {
             item.majorType, item.minorType, item.category, item.eventTime, item.eventDate, item.eventHour, item.eventTs,
             item.remoteHost, item.doorNo, item.readerNo, item.direction, item.attendanceState, item.serialNo, nowIso
           );
-          if (result.changes > 0) insertedRows += 1;
-          else duplicateRows += 1;
+          if (result.changes > 0) {
+            insertedRows += 1;
+            if (checkLegacyOverlap && checkLegacyOverlap.get(LEGACY_DEFAULT_SOURCE_LABEL, item.eventTime, item.minorType, item.personName)) {
+              legacyOverlapCount += 1;
+            }
+          } else {
+            duplicateRows += 1;
+          }
           if (item.category === "attendance_pass") {
             passCount += 1;
             if (item.personName) people.add(item.personName);
@@ -1602,9 +2379,9 @@ export function createService(database) {
           entityType: "attendance_import",
           entityId: importId,
           action: "attendance.import",
-          summary: { fileName, sourceLabel, totalRows: parsed.records.length, insertedRows, duplicateRows, dateFrom, dateTo }
+          summary: { fileName, sourceLabel, totalRows: validRecords.length, insertedRows, duplicateRows, skippedInvalid: parsed.skippedInvalid, futureSkippedRows, legacyOverlapCount, dateFrom, dateTo }
         });
-        return { importRecord, passCount, alertCount, uniquePeopleCount: people.size };
+        return { importRecord, passCount, alertCount, uniquePeopleCount: people.size, skippedInvalid: parsed.skippedInvalid, futureSkippedRows, legacyOverlapCount };
       });
     },
 
@@ -1642,9 +2419,10 @@ export function createService(database) {
       if (sourceLabel) { clauses.push("source_label = ?"); values.push(sourceLabel); }
       const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
 
+      const todayIso = todayInShanghai();
       const rawRows = database.prepare(`SELECT * FROM attendance_events ${where} ORDER BY event_ts ASC, id ASC`).all(...values);
       const sources = database.prepare("SELECT DISTINCT source_label FROM attendance_events ORDER BY source_label").all().map((row) => row.source_label);
-      const bounds = database.prepare("SELECT MIN(event_date) AS min_date, MAX(event_date) AS max_date FROM attendance_events").get();
+      const bounds = database.prepare("SELECT MIN(event_date) AS min_date, MAX(event_date) AS max_date FROM attendance_events WHERE event_date <= ?").get(todayIso);
       const latestImport = database.prepare("SELECT created_at FROM attendance_imports ORDER BY created_at DESC LIMIT 1").get();
 
       const filteredRows = rawRows.filter((row) => {
@@ -1915,13 +2693,7 @@ export function createService(database) {
     },
 
     listAttendanceRoster({ includeInactive = false } = {}) {
-      return database.prepare(`
-        SELECT r.*, u.username AS advisor_username
-        FROM attendance_roster r
-        LEFT JOIN users u ON u.id = r.advisor_user_id
-        ${includeInactive ? "" : "WHERE r.is_active = 1"}
-        ORDER BY r.advisor_name, r.student_no, r.student_name
-      `).all().map(mapAttendanceRoster);
+      return loadAttendanceRoster({ includeInactive });
     },
 
     createAttendanceRosterEntry(input, actor) {
@@ -1934,24 +2706,92 @@ export function createService(database) {
       const requestedAdvisorUserId = typeof input.advisorUserId === "string" && input.advisorUserId.trim() ? input.advisorUserId.trim() : null;
 
       return transaction(() => {
-        let advisorUserId = requestedAdvisorUserId;
-        let advisorName = advisorNameInput;
-        if (advisorUserId) {
-          const advisorUser = database.prepare("SELECT id, display_name FROM users WHERE id = ?").get(advisorUserId);
-          if (!advisorUser) throw new AppError(404, "USER_NOT_FOUND", "没有找到关联的导师账号");
-          if (!advisorName) advisorName = advisorUser.display_name;
-        } else if (advisorName) {
-          const matchedUser = database.prepare("SELECT id FROM users WHERE display_name = ? AND is_active = 1 LIMIT 1").get(advisorName);
-          if (matchedUser) advisorUserId = matchedUser.id;
+        if (studentNo) {
+          const dup = database.prepare("SELECT id FROM attendance_roster WHERE student_no = ? LIMIT 1").get(studentNo);
+          if (dup) throw new AppError(409, "STUDENT_NO_EXISTS", `学号 ${studentNo} 已存在于学生名单中，请直接编辑原记录`);
         }
+        let restoreDeletedHistRows = [];
+        if (employeeNo) {
+          const dupEmp = database.prepare("SELECT id, student_name FROM attendance_roster WHERE employee_no = ? LIMIT 1").get(employeeNo);
+          if (dupEmp) throw new AppError(409, "EMPLOYEE_NO_EXISTS", `门禁工号 ${employeeNo} 已被学生「${dupEmp.student_name}」占用`);
+          const histEmps = database.prepare(
+            "SELECT roster_id, student_name, student_no, recorded_at, restore_eligible FROM attendance_roster_employee_history WHERE employee_no = ?"
+          ).all(employeeNo);
+          if (histEmps.length > 0) {
+            const checkRosterExists = database.prepare("SELECT 1 FROM attendance_roster WHERE id = ? LIMIT 1");
+            const canRestoreDeletedSelf = Boolean(
+              studentNo &&
+              histEmps.every(
+                (h) =>
+                  Number(h.restore_eligible) === 1 &&
+                  !checkRosterExists.get(h.roster_id) &&
+                  h.student_no &&
+                  h.student_no === studentNo &&
+                  h.student_name === studentName
+              )
+            );
+            if (!canRestoreDeletedSelf) {
+              throw new AppError(409, "EMPLOYEE_NO_EXISTS", `门禁工号 ${employeeNo} 曾归属学生「${histEmps[0].student_name || histEmps[0].roster_id}」，为避免历史考勤错归请勿直接复用`);
+            }
+            restoreDeletedHistRows = histEmps;
+          }
+        }
+        const { allCountsByName, uniqueActiveByName } = getDisplayNameIndex(database);
+        let advisorName = advisorNameInput;
+        let explicitUser = null;
+        if (requestedAdvisorUserId) {
+          explicitUser = database.prepare("SELECT id, display_name, is_active FROM users WHERE id = ?").get(requestedAdvisorUserId);
+          if (!explicitUser || !explicitUser.is_active) throw new AppError(404, "USER_NOT_FOUND", "没有找到可用的关联导师账号");
+          if (hasAdvisorDelimiter(explicitUser.display_name)) {
+            throw new AppError(400, "VALIDATION_ERROR", `关联导师账号「${explicitUser.display_name}」包含联合导师分隔符（/、,，;；），无法无歧义映射到单一导师槽位，请先修改该账号姓名后再绑定`);
+          }
+          if (!advisorName) advisorName = explicitUser.display_name;
+          else if (!splitAdvisorNames(advisorName).includes(explicitUser.display_name)) {
+            throw new AppError(400, "VALIDATION_ERROR", `关联导师账号「${explicitUser.display_name}」与导师姓名「${advisorName}」不一致，请核对后再保存`);
+          }
+        }
+
+        const reconciled = reconcileAdvisorBindings({
+          existingLinks: [],
+          prevAdvisorName: "",
+          nextAdvisorName: advisorName,
+          existingBindingStatus: "normal",
+          existingReviewSlots: "",
+          explicitUser,
+          explicitClearedUserId: null,
+          uniqueActiveByName,
+          allCountsByName
+        });
+
         const id = randomUUID();
         const nowIso = new Date().toISOString();
         database.prepare(`
           INSERT INTO attendance_roster (
             id, student_name, student_no, employee_no, advisor_name, advisor_user_id,
-            degree_level, is_active, notes, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
-        `).run(id, studentName, studentNo, employeeNo, advisorName, advisorUserId, degreeLevel, notes, nowIso, nowIso);
+            advisor_binding_status, advisor_review_slots, degree_level, is_active, notes, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+        `).run(
+          id, studentName, studentNo, employeeNo, advisorName, reconciled.advisorUserId,
+          reconciled.advisorBindingStatus, reconciled.advisorReviewSlots, degreeLevel, notes, nowIso, nowIso
+        );
+        const insertLink = database.prepare(
+          "INSERT OR IGNORE INTO attendance_roster_advisors (roster_id, advisor_user_id, bound_advisor_name, binding_source) VALUES (?, ?, ?, ?)"
+        );
+        for (const [uid, info] of reconciled.boundEntries.entries()) insertLink.run(id, uid, info.boundName, info.source);
+        if (employeeNo) {
+          let inheritedRecordedAt = nowIso;
+          if (restoreDeletedHistRows.length > 0) {
+            const recordedCandidates = restoreDeletedHistRows.map((h) => h.recorded_at).filter(Boolean).sort();
+            if (recordedCandidates.length > 0) inheritedRecordedAt = recordedCandidates[0];
+            for (const oldRow of restoreDeletedHistRows) {
+              database.prepare("DELETE FROM attendance_roster_employee_history WHERE employee_no = ? AND roster_id = ?").run(employeeNo, oldRow.roster_id);
+            }
+          }
+          database.prepare(
+            "INSERT OR IGNORE INTO attendance_roster_employee_history (employee_no, roster_id, student_name, student_no, recorded_at, restore_eligible) VALUES (?, ?, ?, ?, ?, 1)"
+          ).run(employeeNo, id, studentName, studentNo, inheritedRecordedAt);
+        }
+
         writeAudit({
           actor,
           entityType: "attendance_roster",
@@ -1959,9 +2799,7 @@ export function createService(database) {
           action: "attendance_roster.create",
           summary: { studentName, studentNo, employeeNo, advisorName, degreeLevel }
         });
-        return mapAttendanceRoster(database.prepare(`
-          SELECT r.*, u.username AS advisor_username FROM attendance_roster r LEFT JOIN users u ON u.id = r.advisor_user_id WHERE r.id = ?
-        `).get(id));
+        return loadRosterEntryById(id);
       });
     },
 
@@ -1970,42 +2808,143 @@ export function createService(database) {
       return transaction(() => {
         const existing = database.prepare("SELECT * FROM attendance_roster WHERE id = ?").get(entryId);
         if (!existing) throw new AppError(404, "ROSTER_ENTRY_NOT_FOUND", "没有找到对应学生名单记录");
+        const expectedVersion = input.expectedVersion === undefined || input.expectedVersion === null
+          ? null
+          : Number(input.expectedVersion);
+        if (expectedVersion !== null && (!Number.isInteger(expectedVersion) || Number(existing.row_version || 1) !== expectedVersion)) {
+          throw new AppError(409, "CONFLICT", "该学生名单记录已被其他管理员更新，请刷新名单后重新编辑");
+        }
+        const expectedUpdatedAt = typeof input.expectedUpdatedAt === "string" ? input.expectedUpdatedAt.trim() : "";
+        if (expectedUpdatedAt && existing.updated_at !== expectedUpdatedAt) {
+          throw new AppError(409, "CONFLICT", "该学生名单记录已被其他管理员更新，请刷新名单后重新编辑");
+        }
         const studentName = input.studentName === undefined ? existing.student_name : requiredText(input.studentName, "学生姓名", 100);
         const studentNo = input.studentNo === undefined ? existing.student_no : String(input.studentNo ?? "").trim().slice(0, 64);
-        const employeeNo = input.employeeNo === undefined ? existing.employee_no : String(input.employeeNo ?? "").trim().slice(0, 64);
-        let advisorName = input.advisorName === undefined ? existing.advisor_name : String(input.advisorName ?? "").trim().slice(0, 100);
-        let advisorUserId = existing.advisor_user_id;
-        if (input.advisorUserId !== undefined) {
-          advisorUserId = typeof input.advisorUserId === "string" && input.advisorUserId.trim() ? input.advisorUserId.trim() : null;
-          if (advisorUserId) {
-            const advisorUser = database.prepare("SELECT id, display_name FROM users WHERE id = ?").get(advisorUserId);
-            if (!advisorUser) throw new AppError(404, "USER_NOT_FOUND", "没有找到关联的导师账号");
-            if (!advisorName) advisorName = advisorUser.display_name;
-          }
-        } else if (input.advisorName !== undefined && advisorName) {
-          const matchedUser = database.prepare("SELECT id FROM users WHERE display_name = ? AND is_active = 1 LIMIT 1").get(advisorName);
-          advisorUserId = matchedUser ? matchedUser.id : null;
+        if (studentNo && studentNo !== existing.student_no) {
+          const dup = database.prepare("SELECT id FROM attendance_roster WHERE student_no = ? AND id <> ? LIMIT 1").get(studentNo, entryId);
+          if (dup) throw new AppError(409, "STUDENT_NO_EXISTS", `学号 ${studentNo} 已被其他学生占用`);
         }
+        const employeeNo = input.employeeNo === undefined ? existing.employee_no : String(input.employeeNo ?? "").trim().slice(0, 64);
+        const existingEmployeeNo = String(existing.employee_no || "").trim();
+        if (employeeNo && employeeNo !== existingEmployeeNo) {
+          const dupEmp = database.prepare("SELECT id, student_name FROM attendance_roster WHERE employee_no = ? AND id <> ? LIMIT 1").get(employeeNo, entryId);
+          if (dupEmp) throw new AppError(409, "EMPLOYEE_NO_EXISTS", `门禁工号 ${employeeNo} 已被学生「${dupEmp.student_name}」占用`);
+          const histEmps = database.prepare(
+            "SELECT roster_id, student_name, restore_eligible FROM attendance_roster_employee_history WHERE employee_no = ?"
+          ).all(employeeNo);
+          const foreignHist = histEmps.find((h) => h.roster_id !== entryId);
+          if (foreignHist) {
+            throw new AppError(409, "EMPLOYEE_NO_EXISTS", `门禁工号 ${employeeNo} 曾归属其他学生「${foreignHist.student_name || foreignHist.roster_id}」，为避免历史考勤错归请勿直接复用`);
+          }
+          const revokedSelfHist = histEmps.find((h) => h.roster_id === entryId && Number(h.restore_eligible) !== 1);
+          if (revokedSelfHist) {
+            throw new AppError(409, "EMPLOYEE_NO_EXISTS", `门禁工号 ${employeeNo} 为该学生已更换或清空的历史工号，为避免历史考勤错归请勿直接复用`);
+          }
+        }
+        let advisorName = input.advisorName === undefined ? existing.advisor_name : String(input.advisorName ?? "").trim().slice(0, 100);
+        const advisorNameChanged = input.advisorName !== undefined && advisorName !== existing.advisor_name;
+        const advisorUserIdProvided = input.advisorUserId !== undefined;
+        const requestedId = advisorUserIdProvided
+          ? (typeof input.advisorUserId === "string" && input.advisorUserId.trim() ? input.advisorUserId.trim() : null)
+          : (existing.advisor_user_id || null);
+        const advisorUserIdChanged = advisorUserIdProvided && requestedId !== (existing.advisor_user_id || null);
+        const prevLinks = database.prepare(`
+          SELECT l.advisor_user_id, l.bound_advisor_name, l.binding_source, u.display_name
+          FROM attendance_roster_advisors l
+          JOIN users u ON u.id = l.advisor_user_id
+          WHERE l.roster_id = ?
+        `).all(entryId);
+        const existingTargetLink = requestedId ? prevLinks.find((l) => l.advisor_user_id === requestedId) : null;
+        const confirmingAutoLink = Boolean(
+          advisorUserIdProvided &&
+          requestedId &&
+          (!existingTargetLink || existingTargetLink.binding_source !== "explicit")
+        );
+        const shouldReconcileLinks = advisorNameChanged || advisorUserIdChanged || confirmingAutoLink;
+
+        let advisorUserId = existing.advisor_user_id;
+        let advisorBindingStatus = existing.advisor_binding_status || "normal";
+        let advisorReviewSlots = existing.advisor_review_slots || "";
+        let boundEntries = null;
+        if (shouldReconcileLinks) {
+          const { allCountsByName, uniqueActiveByName } = getDisplayNameIndex(database);
+          let explicitUser = null;
+          if ((advisorUserIdChanged || advisorNameChanged || confirmingAutoLink) && advisorUserIdProvided && requestedId) {
+            explicitUser = database.prepare("SELECT id, display_name, is_active FROM users WHERE id = ?").get(requestedId);
+            if (!explicitUser || !explicitUser.is_active) throw new AppError(404, "USER_NOT_FOUND", "没有找到可用的关联导师账号");
+            if (hasAdvisorDelimiter(explicitUser.display_name)) {
+              throw new AppError(400, "VALIDATION_ERROR", `关联导师账号「${explicitUser.display_name}」包含联合导师分隔符（/、,，;；），无法无歧义映射到单一导师槽位，请先修改该账号姓名后再绑定`);
+            }
+            if (!advisorName) advisorName = explicitUser.display_name;
+            else if (!splitAdvisorNames(advisorName).includes(explicitUser.display_name)) {
+              throw new AppError(400, "VALIDATION_ERROR", `关联导师账号「${explicitUser.display_name}」与导师姓名「${advisorName}」不一致，请核对后再保存`);
+            }
+          }
+          const reconciled = reconcileAdvisorBindings({
+            existingLinks: prevLinks,
+            prevAdvisorName: existing.advisor_name,
+            nextAdvisorName: advisorName,
+            existingBindingStatus: existing.advisor_binding_status || "normal",
+            existingReviewSlots: existing.advisor_review_slots || "",
+            explicitUser,
+            explicitClearedUserId: advisorUserIdChanged && !requestedId ? (existing.advisor_user_id || null) : null,
+            uniqueActiveByName,
+            allCountsByName
+          });
+          boundEntries = reconciled.boundEntries;
+          advisorUserId = reconciled.advisorUserId;
+          advisorBindingStatus = reconciled.advisorBindingStatus;
+          advisorReviewSlots = reconciled.advisorReviewSlots;
+        }
+
         const degreeLevel = input.degreeLevel === undefined ? existing.degree_level : (String(input.degreeLevel ?? "").trim() || "硕士").slice(0, 40);
         const active = input.active === undefined ? Boolean(existing.is_active) : Boolean(input.active);
         const notes = input.notes === undefined ? existing.notes : String(input.notes ?? "").trim().slice(0, 500);
         const nowIso = new Date().toISOString();
+        const prevEmpTrimmed = String(existing.employee_no || "").trim();
+        const upsertEmpHist = database.prepare(`
+          INSERT INTO attendance_roster_employee_history (
+            employee_no, roster_id, student_name, student_no, recorded_at, restore_eligible
+          ) VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT(employee_no, roster_id) DO UPDATE SET
+            student_name = excluded.student_name,
+            student_no = excluded.student_no,
+            restore_eligible = excluded.restore_eligible
+        `);
+        // Keep all existing history rows for this roster_id synchronized with the authoritative student_name & student_no.
+        database.prepare(
+          "UPDATE attendance_roster_employee_history SET student_name = ?, student_no = ? WHERE roster_id = ?"
+        ).run(studentName, studentNo, entryId);
+        if (prevEmpTrimmed) {
+          upsertEmpHist.run(prevEmpTrimmed, entryId, studentName, studentNo, nowIso, prevEmpTrimmed === employeeNo ? 1 : 0);
+        }
+        if (employeeNo && employeeNo !== prevEmpTrimmed) {
+          upsertEmpHist.run(employeeNo, entryId, studentName, studentNo, nowIso, 1);
+        }
         database.prepare(`
           UPDATE attendance_roster
           SET student_name = ?, student_no = ?, employee_no = ?, advisor_name = ?, advisor_user_id = ?,
-              degree_level = ?, is_active = ?, notes = ?, updated_at = ?
+              advisor_binding_status = ?, advisor_review_slots = ?, degree_level = ?, is_active = ?, notes = ?, updated_at = ?,
+              row_version = row_version + 1
           WHERE id = ?
-        `).run(studentName, studentNo, employeeNo, advisorName, advisorUserId, degreeLevel, active ? 1 : 0, notes, nowIso, entryId);
+        `).run(studentName, studentNo, employeeNo, advisorName, advisorUserId, advisorBindingStatus, advisorReviewSlots, degreeLevel, active ? 1 : 0, notes, nowIso, entryId);
+
+        if (shouldReconcileLinks && boundEntries) {
+          database.prepare("DELETE FROM attendance_roster_advisors WHERE roster_id = ?").run(entryId);
+          const insertLink = database.prepare(
+            "INSERT OR IGNORE INTO attendance_roster_advisors (roster_id, advisor_user_id, bound_advisor_name, binding_source) VALUES (?, ?, ?, ?)"
+          );
+          for (const [uid, info] of boundEntries.entries()) insertLink.run(entryId, uid, info.boundName, info.source);
+        }
+
         writeAudit({
           actor,
           entityType: "attendance_roster",
           entityId: entryId,
           action: "attendance_roster.update",
-          summary: { studentName, advisorName, employeeNo }
+          summary: { studentName, studentNo, advisorName, employeeNo }
         });
-        return mapAttendanceRoster(database.prepare(`
-          SELECT r.*, u.username AS advisor_username FROM attendance_roster r LEFT JOIN users u ON u.id = r.advisor_user_id WHERE r.id = ?
-        `).get(entryId));
+        return loadRosterEntryById(entryId);
       });
     },
 
@@ -2014,13 +2953,35 @@ export function createService(database) {
       return transaction(() => {
         const existing = database.prepare("SELECT * FROM attendance_roster WHERE id = ?").get(entryId);
         if (!existing) throw new AppError(404, "ROSTER_ENTRY_NOT_FOUND", "没有找到对应学生名单记录");
+        const nowIso = new Date().toISOString();
+        database.prepare(
+          "UPDATE attendance_roster_employee_history SET student_name = ?, student_no = ? WHERE roster_id = ?"
+        ).run(existing.student_name, String(existing.student_no || "").trim(), entryId);
+        if (existing.employee_no) {
+          const empTrimmed = String(existing.employee_no).trim();
+          database.prepare(`
+            INSERT INTO attendance_roster_employee_history (
+              employee_no, roster_id, student_name, student_no, recorded_at, restore_eligible
+            ) VALUES (?, ?, ?, ?, ?, 1)
+            ON CONFLICT(employee_no, roster_id) DO UPDATE SET
+              student_name = excluded.student_name,
+              student_no = excluded.student_no,
+              restore_eligible = 1
+          `).run(empTrimmed, entryId, existing.student_name, String(existing.student_no || "").trim(), nowIso);
+        }
         database.prepare("DELETE FROM attendance_roster WHERE id = ?").run(entryId);
         writeAudit({
           actor,
           entityType: "attendance_roster",
           entityId: entryId,
           action: "attendance_roster.delete",
-          summary: { studentName: existing.student_name, advisorName: existing.advisor_name, deleted: true }
+          summary: {
+            studentName: existing.student_name,
+            studentNo: existing.student_no,
+            employeeNo: existing.employee_no,
+            advisorName: existing.advisor_name,
+            deleted: true
+          }
         });
         return { deleted: true, id: entryId };
       });
@@ -2030,8 +2991,12 @@ export function createService(database) {
       const fileName = requiredText(input.fileName, "文件名", 200);
       const base64 = typeof input.contentBase64 === "string" ? input.contentBase64.trim() : "";
       if (!base64) throw new AppError(400, "VALIDATION_ERROR", "上传文件内容不能为空");
-      if (base64.length > 14_000_000) throw new AppError(413, "PAYLOAD_TOO_LARGE", "名单文件不能超过 10 MB");
+      if (base64.length > 14_500_000) throw new AppError(413, "PAYLOAD_TOO_LARGE", "名单文件不能超过 10 MB");
       const buffer = Buffer.from(base64, "base64");
+      if (!buffer.length) throw new AppError(400, "VALIDATION_ERROR", "上传文件内容解码失败");
+      if (buffer.length > MAX_ATTENDANCE_UPLOAD_BYTES) {
+        throw new AppError(413, "PAYLOAD_TOO_LARGE", "名单文件不能超过 10 MB");
+      }
       let parsed;
       try {
         parsed = parseRosterRecords(buffer, fileName);
@@ -2041,55 +3006,386 @@ export function createService(database) {
 
       const nowIso = new Date().toISOString();
       return transaction(() => {
-        const usersByDisplayName = new Map(
-          database.prepare("SELECT id, display_name FROM users WHERE is_active = 1").all().map((u) => [u.display_name, u.id])
+        const { allCountsByName, uniqueActiveByName } = getDisplayNameIndex(database);
+        const selectExistingLinks = database.prepare(`
+          SELECT l.advisor_user_id, l.bound_advisor_name, l.binding_source, u.display_name
+          FROM attendance_roster_advisors l
+          JOIN users u ON u.id = l.advisor_user_id
+          WHERE l.roster_id = ?
+        `);
+        const deleteLinks = database.prepare("DELETE FROM attendance_roster_advisors WHERE roster_id = ?");
+        const insertLink = database.prepare(
+          "INSERT OR IGNORE INTO attendance_roster_advisors (roster_id, advisor_user_id, bound_advisor_name, binding_source) VALUES (?, ?, ?, ?)"
+        );
+        const insertEmpHist = database.prepare(`
+          INSERT INTO attendance_roster_employee_history (
+            employee_no, roster_id, student_name, student_no, recorded_at, restore_eligible
+          ) VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT(employee_no, roster_id) DO UPDATE SET
+            student_name = excluded.student_name,
+            student_no = excluded.student_no,
+            restore_eligible = excluded.restore_eligible
+        `);
+        const syncEmpHistMeta = database.prepare(
+          "UPDATE attendance_roster_employee_history SET student_name = ?, student_no = ? WHERE roster_id = ?"
+        );
+        const deleteEmpHist = database.prepare(
+          "DELETE FROM attendance_roster_employee_history WHERE employee_no = ? AND roster_id = ?"
         );
         let inserted = 0;
         let updated = 0;
+        const conflicts = [];
 
+        // Phase 0: Build immutable pre-transaction snapshot so cross-identifier conflict checks are 100% order-independent.
+        const initialRoster = database.prepare("SELECT * FROM attendance_roster").all();
+        const initialById = new Map(initialRoster.map((row) => [row.id, row]));
+        const initialByStudentNo = new Map();
+        const initialByEmpNo = new Map();
+        const initialByNameAdv = new Map();
+        const initialActiveByName = new Map();
+        for (const row of initialRoster) {
+          if (row.student_no) {
+            if (!initialByStudentNo.has(row.student_no)) initialByStudentNo.set(row.student_no, []);
+            initialByStudentNo.get(row.student_no).push(row);
+          }
+          if (row.employee_no) {
+            if (!initialByEmpNo.has(row.employee_no)) initialByEmpNo.set(row.employee_no, []);
+            initialByEmpNo.get(row.employee_no).push(row);
+          }
+          const nameAdvKey = `${row.student_name}\0${canonicalAdvisorKey(row.advisor_name)}`;
+          if (!initialByNameAdv.has(nameAdvKey)) initialByNameAdv.set(nameAdvKey, []);
+          initialByNameAdv.get(nameAdvKey).push(row);
+          if (row.is_active) {
+            if (!initialActiveByName.has(row.student_name)) initialActiveByName.set(row.student_name, []);
+            initialActiveByName.get(row.student_name).push(row);
+          }
+        }
+        const historicalOwnersByEmp = new Map();
+        const histRows = database.prepare("SELECT employee_no, roster_id, student_name, student_no, recorded_at, restore_eligible FROM attendance_roster_employee_history").all();
+        for (const h of histRows) {
+          const emp = String(h.employee_no || "").trim();
+          if (!emp) continue;
+          if (!historicalOwnersByEmp.has(emp)) historicalOwnersByEmp.set(emp, []);
+          historicalOwnersByEmp.get(emp).push({
+            rosterId: h.roster_id,
+            studentName: h.student_name,
+            studentNo: h.student_no || "",
+            recordedAt: h.recorded_at || "",
+            restoreEligible: Number(h.restore_eligible) === 1
+          });
+        }
+
+        // Pre-scan in-file duplicate strong identifiers and all-row same-name collisions (including mixed keyed + unkeyed rows).
+        const fileStudentNoCounts = new Map();
+        const fileEmpNoCounts = new Map();
+        const fileAllNameCounts = new Map();
+        for (const row of parsed.records) {
+          if (row.studentNo) fileStudentNoCounts.set(row.studentNo, (fileStudentNoCounts.get(row.studentNo) || 0) + 1);
+          if (row.employeeNo) fileEmpNoCounts.set(row.employeeNo, (fileEmpNoCounts.get(row.employeeNo) || 0) + 1);
+          fileAllNameCounts.set(row.studentName, (fileAllNameCounts.get(row.studentName) || 0) + 1);
+        }
+
+        // Phase 1: Match and validate EVERY row purely against the immutable pre-transaction snapshot.
+        const candidatePlans = [];
         for (const item of parsed.records) {
-          const advisorParts = splitAdvisorNames(item.advisorName);
-          const advisorUserId = advisorParts.length === 1 ? (usersByDisplayName.get(advisorParts[0]) || null) : null;
+          if (item.studentNo && (fileStudentNoCounts.get(item.studentNo) || 0) > 1) {
+            conflicts.push({
+              studentName: item.studentName,
+              advisorName: item.advisorName,
+              reason: `导入文件内存在多条相同学号「${item.studentNo}」，已跳过避免互相覆盖，请先清理表格重复项`
+            });
+            continue;
+          }
+          if (item.employeeNo && (fileEmpNoCounts.get(item.employeeNo) || 0) > 1) {
+            conflicts.push({
+              studentName: item.studentName,
+              advisorName: item.advisorName,
+              reason: `导入文件内存在多条相同工号「${item.employeeNo}」，已跳过请先核对`
+            });
+            continue;
+          }
+
           let existing = null;
-          if (item.studentNo) {
-            existing = database.prepare("SELECT * FROM attendance_roster WHERE student_no = ? LIMIT 1").get(item.studentNo);
+          const byStudentNo = item.studentNo ? (initialByStudentNo.get(item.studentNo) || []) : [];
+          const byEmpAll = item.employeeNo ? (initialByEmpNo.get(item.employeeNo) || []) : [];
+
+          if (byStudentNo.length > 1) {
+            conflicts.push({
+              studentName: item.studentName,
+              advisorName: item.advisorName,
+              reason: `库中存在多条相同学号「${item.studentNo}」，已跳过避免误覆盖，请先手动清理重复学号`
+            });
+            continue;
           }
-          if (!existing && item.employeeNo) {
-            existing = database.prepare("SELECT * FROM attendance_roster WHERE employee_no = ? AND student_name = ? LIMIT 1")
-              .get(item.employeeNo, item.studentName);
+          if (byEmpAll.length > 1) {
+            conflicts.push({
+              studentName: item.studentName,
+              advisorName: item.advisorName,
+              reason: `库中存在多条相同工号「${item.employeeNo}」记录，已跳过请手动核对`
+            });
+            continue;
           }
+
+          if (byStudentNo.length === 1) {
+            if (byEmpAll.length === 1 && byEmpAll[0].id !== byStudentNo[0].id) {
+              conflicts.push({
+                studentName: item.studentName,
+                advisorName: item.advisorName,
+                reason: `学号「${item.studentNo}」与工号「${item.employeeNo}」分别对应库中不同学生（${byStudentNo[0].student_name} / ${byEmpAll[0].student_name}），已跳过避免考勤错归`
+              });
+              continue;
+            }
+            existing = byStudentNo[0];
+          } else if (byEmpAll.length === 1) {
+            if (byEmpAll[0].student_name !== item.studentName) {
+              conflicts.push({
+                studentName: item.studentName,
+                advisorName: item.advisorName,
+                reason: `工号「${item.employeeNo}」已绑定学生「${byEmpAll[0].student_name}」，与导入姓名「${item.studentName}」不一致，已跳过`
+              });
+              continue;
+            }
+            if (item.studentNo && byEmpAll[0].student_no && byEmpAll[0].student_no !== item.studentNo) {
+              conflicts.push({
+                studentName: item.studentName,
+                advisorName: item.advisorName,
+                reason: `工号「${item.employeeNo}」对应的已有学号「${byEmpAll[0].student_no}」与导入学号「${item.studentNo}」不一致，已跳过`
+              });
+              continue;
+            }
+            existing = byEmpAll[0];
+          }
+
+          // 3) Name + canonical advisor set fallback against pre-transaction snapshot: never overwrite a record with different student_no OR employee_no
           if (!existing) {
-            existing = database.prepare("SELECT * FROM attendance_roster WHERE student_name = ? AND advisor_name = ? LIMIT 1")
-              .get(item.studentName, item.advisorName);
+            const sameNameAdv = initialByNameAdv.get(`${item.studentName}\0${canonicalAdvisorKey(item.advisorName)}`) || [];
+            const compatible = sameNameAdv.filter((row) => {
+              const studentNoCompatible = !item.studentNo || !row.student_no || row.student_no === item.studentNo;
+              const employeeNoCompatible = !item.employeeNo || !row.employee_no || row.employee_no === item.employeeNo;
+              return studentNoCompatible && employeeNoCompatible;
+            });
+            if (compatible.length === 1) {
+              existing = compatible[0];
+            } else if (compatible.length > 1) {
+              conflicts.push({
+                studentName: item.studentName,
+                advisorName: item.advisorName,
+                reason: "同导师下存在多名同名学生且缺少唯一学号/工号，已跳过请补填学号后再导入"
+              });
+              continue;
+            }
           }
+
+          // Check historical employee_no ownership against OTHER roster records (allowing exact-student restoration after deletion)
+          let restoreDeletedHistRows = [];
+          if (item.employeeNo) {
+            const histOwners = historicalOwnersByEmp.get(item.employeeNo) || [];
+            const foreignHist = histOwners.filter((h) => !existing || h.rosterId !== existing.id);
+            if (foreignHist.length > 0) {
+              const canRestoreDeletedSelf = Boolean(
+                !existing &&
+                item.studentNo &&
+                foreignHist.every(
+                  (h) =>
+                    h.restoreEligible &&
+                    !initialById.has(h.rosterId) &&
+                    h.studentNo &&
+                    h.studentNo === item.studentNo &&
+                    h.studentName === item.studentName
+                )
+              );
+              if (canRestoreDeletedSelf) {
+                restoreDeletedHistRows = foreignHist;
+              } else {
+                conflicts.push({
+                  studentName: item.studentName,
+                  advisorName: item.advisorName,
+                  reason: `工号「${item.employeeNo}」曾归属其他学生（${foreignHist[0].studentName || foreignHist[0].rosterId}），已跳过避免历史考勤错归`
+                });
+                continue;
+              }
+            }
+            if (existing && item.employeeNo !== String(existing.employee_no || "").trim()) {
+              const revokedSelfHist = histOwners.find((h) => h.rosterId === existing.id && !h.restoreEligible);
+              if (revokedSelfHist) {
+                conflicts.push({
+                  studentName: item.studentName,
+                  advisorName: item.advisorName,
+                  reason: `工号「${item.employeeNo}」为学生「${existing.student_name}」已更换或清空的历史工号，已跳过避免误恢复旧工号`
+                });
+                continue;
+              }
+            }
+          }
+
+          // 4) Unkeyed record (neither studentNo nor employeeNo): never silently duplicate an existing active student
+          //    or collide with any other keyed/unkeyed same-name row inside the same import file (order-independent).
+          if (!item.studentNo && !item.employeeNo) {
+            if ((fileAllNameCounts.get(item.studentName) || 0) > 1) {
+              conflicts.push({
+                studentName: item.studentName,
+                advisorName: item.advisorName,
+                reason: `导入文件内存在多条同姓名学生「${item.studentName}」，当前行未填学号与工号，已跳过避免重复建档或误覆盖`
+              });
+              continue;
+            }
+            if (!existing) {
+              const activeSameName = initialActiveByName.get(item.studentName) || [];
+              const itemCanonAdv = canonicalAdvisorKey(item.advisorName);
+              const crossAdvisorSameName = activeSameName.find((row) => canonicalAdvisorKey(row.advisor_name) !== itemCanonAdv);
+              if (crossAdvisorSameName) {
+                conflicts.push({
+                  studentName: item.studentName,
+                  advisorName: item.advisorName,
+                  existingAdvisorName: crossAdvisorSameName.advisor_name,
+                  reason: `未填学号与工号，且姓名与现有导师「${crossAdvisorSameName.advisor_name}」名下学生重名，已跳过请补填学号或手动编辑`
+                });
+                continue;
+              }
+            }
+          }
+
+          candidatePlans.push({ item, existing, restoreDeletedHistRows });
+        }
+
+        // Guard against multiple file rows resolving to the same existing roster record OR complementary partial-identifier
+        // rows (one with only studentNo, another with only employeeNo) for the same (studentName, canonical advisor set) — order-independent.
+        const targetIdCounts = new Map();
+        const partialByNameAdv = new Map();
+        for (const plan of candidatePlans) {
+          if (plan.existing) {
+            targetIdCounts.set(plan.existing.id, (targetIdCounts.get(plan.existing.id) || 0) + 1);
+          }
+          const effectiveStudentNo = plan.item.studentNo || plan.existing?.student_no || "";
+          const effectiveEmpNo = plan.item.employeeNo || plan.existing?.employee_no || "";
+          const isStudentNoOnly = Boolean(effectiveStudentNo && !effectiveEmpNo);
+          const isEmpNoOnly = Boolean(!effectiveStudentNo && effectiveEmpNo);
+          if (isStudentNoOnly || isEmpNoOnly) {
+            const key = `${plan.item.studentName}\0${canonicalAdvisorKey(plan.item.advisorName)}`;
+            if (!partialByNameAdv.has(key)) partialByNameAdv.set(key, { studentOnly: 0, empOnly: 0 });
+            const bucket = partialByNameAdv.get(key);
+            if (isStudentNoOnly) bucket.studentOnly += 1;
+            if (isEmpNoOnly) bucket.empOnly += 1;
+          }
+        }
+        const executablePlans = [];
+        for (const plan of candidatePlans) {
+          if (plan.existing && (targetIdCounts.get(plan.existing.id) || 0) > 1) {
+            conflicts.push({
+              studentName: plan.item.studentName,
+              advisorName: plan.item.advisorName,
+              reason: `导入文件内有多条记录同时指向现有学生「${plan.existing.student_name}」，已跳过避免互相覆盖`
+            });
+            continue;
+          }
+          const effectiveStudentNo = plan.item.studentNo || plan.existing?.student_no || "";
+          const effectiveEmpNo = plan.item.employeeNo || plan.existing?.employee_no || "";
+          if ((effectiveStudentNo && !effectiveEmpNo) || (!effectiveStudentNo && effectiveEmpNo)) {
+            const bucket = partialByNameAdv.get(`${plan.item.studentName}\0${canonicalAdvisorKey(plan.item.advisorName)}`);
+            if (bucket && bucket.studentOnly > 0 && bucket.empOnly > 0) {
+              conflicts.push({
+                studentName: plan.item.studentName,
+                advisorName: plan.item.advisorName,
+                reason: `导入文件内同姓名同导师存在分别仅填学号与仅填工号的记录，无法确认是否同一人，已跳过请合并补全后再导入`
+              });
+              continue;
+            }
+          }
+          executablePlans.push(plan);
+        }
+
+        // Phase 2: Execute validated plans atomically.
+        for (const plan of executablePlans) {
+          const { item, existing, restoreDeletedHistRows } = plan;
+          const nextAdvisorName = existing ? (item.advisorName || existing.advisor_name) : item.advisorName;
           if (existing) {
+            const prevLinks = selectExistingLinks.all(existing.id);
+            const reconciled = reconcileAdvisorBindings({
+              existingLinks: prevLinks,
+              prevAdvisorName: existing.advisor_name,
+              nextAdvisorName,
+              existingBindingStatus: existing.advisor_binding_status || "normal",
+              existingReviewSlots: existing.advisor_review_slots || "",
+              explicitUser: null,
+              explicitClearedUserId: null,
+              uniqueActiveByName,
+              allCountsByName
+            });
+            const nextStudentNo = item.studentNo || existing.student_no;
+            const nextEmployeeNo = item.employeeNo || existing.employee_no;
+            const prevEmpTrimmed = String(existing.employee_no || "").trim();
+            const nextEmpTrimmed = String(nextEmployeeNo || "").trim();
+            syncEmpHistMeta.run(item.studentName, String(nextStudentNo || "").trim(), existing.id);
+            if (prevEmpTrimmed) {
+              insertEmpHist.run(
+                prevEmpTrimmed,
+                existing.id,
+                item.studentName,
+                String(nextStudentNo || "").trim(),
+                nowIso,
+                prevEmpTrimmed === nextEmpTrimmed ? 1 : 0
+              );
+            }
+            if (nextEmpTrimmed && nextEmpTrimmed !== prevEmpTrimmed) {
+              insertEmpHist.run(nextEmpTrimmed, existing.id, item.studentName, String(nextStudentNo || "").trim(), nowIso, 1);
+            }
+
             database.prepare(`
               UPDATE attendance_roster
               SET student_name = ?, student_no = ?, employee_no = ?, advisor_name = ?, advisor_user_id = ?,
-                  degree_level = ?, is_active = 1, notes = ?, updated_at = ?
+                  advisor_binding_status = ?, advisor_review_slots = ?, degree_level = ?, is_active = 1, notes = ?, updated_at = ?,
+                  row_version = row_version + 1
               WHERE id = ?
             `).run(
               item.studentName,
-              item.studentNo || existing.student_no,
-              item.employeeNo || existing.employee_no,
-              item.advisorName || existing.advisor_name,
-              advisorUserId || existing.advisor_user_id,
+              nextStudentNo,
+              nextEmployeeNo,
+              nextAdvisorName,
+              reconciled.advisorUserId,
+              reconciled.advisorBindingStatus,
+              reconciled.advisorReviewSlots,
               item.degreeLevel || existing.degree_level,
               item.notes || existing.notes,
               nowIso,
               existing.id
             );
+            deleteLinks.run(existing.id);
+            for (const [uid, info] of reconciled.boundEntries.entries()) insertLink.run(existing.id, uid, info.boundName, info.source);
             updated += 1;
           } else {
+            const reconciled = reconcileAdvisorBindings({
+              existingLinks: [],
+              prevAdvisorName: "",
+              nextAdvisorName,
+              existingBindingStatus: "normal",
+              existingReviewSlots: "",
+              explicitUser: null,
+              explicitClearedUserId: null,
+              uniqueActiveByName,
+              allCountsByName
+            });
+            const newId = randomUUID();
             database.prepare(`
               INSERT INTO attendance_roster (
                 id, student_name, student_no, employee_no, advisor_name, advisor_user_id,
-                degree_level, is_active, notes, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+                advisor_binding_status, advisor_review_slots, degree_level, is_active, notes, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
             `).run(
-              randomUUID(), item.studentName, item.studentNo, item.employeeNo, item.advisorName, advisorUserId,
-              item.degreeLevel, item.notes, nowIso, nowIso
+              newId, item.studentName, item.studentNo, item.employeeNo, nextAdvisorName, reconciled.advisorUserId,
+              reconciled.advisorBindingStatus, reconciled.advisorReviewSlots, item.degreeLevel, item.notes, nowIso, nowIso
             );
+            for (const [uid, info] of reconciled.boundEntries.entries()) insertLink.run(newId, uid, info.boundName, info.source);
+            if (item.employeeNo) {
+              let inheritedRecordedAt = nowIso;
+              if (restoreDeletedHistRows.length > 0) {
+                const recordedCandidates = restoreDeletedHistRows.map((h) => h.recordedAt).filter(Boolean).sort();
+                if (recordedCandidates.length > 0) inheritedRecordedAt = recordedCandidates[0];
+                for (const oldRow of restoreDeletedHistRows) {
+                  deleteEmpHist.run(item.employeeNo, oldRow.rosterId);
+                }
+              }
+              insertEmpHist.run(item.employeeNo, newId, item.studentName, item.studentNo, inheritedRecordedAt, 1);
+            }
             inserted += 1;
           }
         }
@@ -2098,319 +3394,22 @@ export function createService(database) {
           entityType: "attendance_roster",
           entityId: `import-${nowIso.slice(0, 10)}`,
           action: "attendance_roster.import",
-          summary: { fileName, total: parsed.records.length, inserted, updated }
+          summary: { fileName, total: parsed.records.length, inserted, updated, conflictCount: conflicts.length }
         });
-        return { fileName, total: parsed.records.length, inserted, updated, skipped: parsed.skippedInvalid };
+        return { fileName, total: parsed.records.length, inserted, updated, skipped: parsed.skippedInvalid, conflicts };
       });
     },
 
-    getAttendanceReport(filters = {}, actor = null, { includeMatrix = true, allowFullLabSummary = false } = {}) {
-      const bounds = database.prepare("SELECT MIN(event_date) AS min_date, MAX(event_date) AS max_date FROM attendance_events").get();
-      const latestDate = bounds?.max_date || todayInShanghai();
-      let dateFrom = optionalDate(filters.dateFrom, "开始日期");
-      let dateTo = optionalDate(filters.dateTo, "结束日期");
-      if (filters.month) {
-        const mb = monthBounds(filters.month);
-        if (!mb) throw new AppError(400, "VALIDATION_ERROR", "月份格式需为 YYYY-MM");
-        dateFrom = mb.dateFrom;
-        dateTo = mb.dateTo;
+    getAttendanceReport(filters = {}, actor = null, { includeMatrix = true } = {}) {
+      if (!actor?.id) {
+        throw new AppError(401, "AUTH_REQUIRED", "请先登录后查看考勤统计");
       }
-      if (!dateFrom && !dateTo) {
-        const defaultMonth = monthBounds(latestDate.slice(0, 7));
-        dateFrom = defaultMonth ? defaultMonth.dateFrom : subtractDaysIso(latestDate, 29);
-        dateTo = latestDate;
-      } else if (dateFrom && !dateTo) {
-        dateTo = latestDate >= dateFrom ? latestDate : dateFrom;
-      } else if (!dateFrom && dateTo) {
-        dateFrom = `${dateTo.slice(0, 7)}-01`;
-      }
-      if (dateFrom > dateTo) throw new AppError(400, "VALIDATION_ERROR", "开始日期不能晚于结束日期");
-
-      const query = String(filters.query || "").trim().toLowerCase();
-      const requestedAdvisor = String(filters.advisor || "").trim();
-      const allActiveRoster = this.listAttendanceRoster({ includeInactive: false });
-      const hasRoster = allActiveRoster.length > 0;
-      const isManager = allowFullLabSummary || !actor || ["developer", "admin"].includes(actor.role);
-
-      let scope = "all";
-      let advisorLabel = "";
-      let scopedRoster = allActiveRoster;
-      let hasBoundStudents = allActiveRoster.length > 0;
-
-      if (!isManager) {
-        // Non-manager accounts (teachers/members) are strictly locked to their own bound students.
-        scope = "advisor";
-        scopedRoster = allActiveRoster.filter((item) => rosterMatchesAdvisor(item, actor.displayName, actor.id));
-        hasBoundStudents = scopedRoster.length > 0;
-        const ownParts = scopedRoster.flatMap((item) => splitAdvisorNames(item.advisorName));
-        advisorLabel = ownParts.includes(actor.displayName)
-          ? actor.displayName
-          : (ownParts[0] || actor.displayName || actor.username || "本人");
-      } else if (requestedAdvisor) {
-        scope = "advisor";
-        advisorLabel = requestedAdvisor;
-        scopedRoster = allActiveRoster.filter((item) => rosterMatchesAdvisor(item, requestedAdvisor));
-        hasBoundStudents = scopedRoster.length > 0;
-      }
-
-      const rawFacePasses = database.prepare(`
-        SELECT * FROM attendance_events
-        WHERE event_date >= ? AND event_date <= ?
-          AND major_type = '事件'
-          AND minor_type LIKE '%人脸认证通过%'
-          AND TRIM(person_name) <> ''
-        ORDER BY event_ts ASC, id ASC
-      `).all(dateFrom, dateTo);
-
-      // Match events against the FULL active roster first so unmatched detection is accurate.
-      const nameCounts = new Map();
-      for (const student of allActiveRoster) {
-        nameCounts.set(student.studentName, (nameCounts.get(student.studentName) || 0) + 1);
-      }
-
-      const statsByRosterId = new Map();
-      for (const student of allActiveRoster) {
-        statsByRosterId.set(student.id, { daysSet: new Set(), passCount: 0, lastSeen: "" });
-      }
-      const unmatchedMap = new Map();
-
-      if (hasRoster) {
-        for (const ev of rawFacePasses) {
-          const evName = String(ev.person_name || "").trim();
-          const evEmp = String(ev.employee_no || "").trim();
-          let matched = null;
-          // 1) Roster entries with employee_no require BOTH employee_no and student_name match.
-          if (evEmp) {
-            matched = allActiveRoster.find((s) => s.employeeNo && s.employeeNo === evEmp && s.studentName === evName) || null;
-          }
-          // 2) Roster entries without employee_no match only unambiguous student_name.
-          if (!matched) {
-            const byName = allActiveRoster.filter((s) => !s.employeeNo && s.studentName === evName);
-            if (byName.length === 1 && nameCounts.get(evName) === 1) {
-              matched = byName[0];
-            }
-          }
-          if (matched) {
-            const stat = statsByRosterId.get(matched.id);
-            stat.daysSet.add(ev.event_date);
-            stat.passCount += 1;
-            if (ev.event_time > stat.lastSeen) stat.lastSeen = ev.event_time;
-          } else {
-            const uKey = `${evName}|${evEmp}`;
-            if (!unmatchedMap.has(uKey)) {
-              unmatchedMap.set(uKey, { personName: evName, employeeNo: evEmp, daysSet: new Set(), passCount: 0 });
-            }
-            const u = unmatchedMap.get(uKey);
-            u.daysSet.add(ev.event_date);
-            u.passCount += 1;
-          }
-        }
-      } else if (isManager) {
-        // Fallback when no roster has been configured yet (managers only; members never see unowned lab logs).
-        const fallbackMap = new Map();
-        for (const ev of rawFacePasses) {
-          if (isTestAttendanceRow(ev)) continue;
-          const evName = String(ev.person_name || "").trim();
-          const evEmp = String(ev.employee_no || "").trim();
-          const key = `${evEmp}|${evName}`;
-          if (!fallbackMap.has(key)) {
-            fallbackMap.set(key, {
-              id: key,
-              studentName: evName,
-              studentNo: "—",
-              employeeNo: evEmp,
-              advisorName: "未分组",
-              advisorUserId: null,
-              degreeLevel: "—",
-              daysSet: new Set(),
-              passCount: 0,
-              lastSeen: ""
-            });
-          }
-          const rec = fallbackMap.get(key);
-          rec.daysSet.add(ev.event_date);
-          rec.passCount += 1;
-          if (ev.event_time > rec.lastSeen) rec.lastSeen = ev.event_time;
-        }
-        scopedRoster = [...fallbackMap.values()];
-        for (const rec of scopedRoster) {
-          statsByRosterId.set(rec.id, { daysSet: rec.daysSet, passCount: rec.passCount, lastSeen: rec.lastSeen });
-        }
-      }
-
-      const advisorNames = [...new Set(allActiveRoster.flatMap((item) => splitAdvisorNames(item.advisorName)))].sort((a, b) => a.localeCompare(b, "zh-CN"));
-      const filteredRoster = query
-        ? scopedRoster.filter((s) => [s.studentName, s.studentNo, s.employeeNo, s.advisorName, s.degreeLevel].some((v) => String(v || "").toLowerCase().includes(query)))
-        : scopedRoster;
-
-      const students = filteredRoster
-        .map((student) => {
-          const stat = statsByRosterId.get(student.id) || { daysSet: new Set(), passCount: 0, lastSeen: "" };
-          const dates = [...stat.daysSet].sort();
-          return {
-            id: student.id,
-            studentName: student.studentName,
-            studentNo: student.studentNo || "—",
-            employeeNo: student.employeeNo || "—",
-            advisorName: student.advisorName || "未分配",
-            advisorUserId: student.advisorUserId || null,
-            degreeLevel: student.degreeLevel || "—",
-            daysCount: dates.length,
-            passCount: stat.passCount,
-            dates,
-            datesDisplay: dates.length ? dates.map((d) => d.slice(5)).join("、") : "—",
-            lastSeen: stat.lastSeen || ""
-          };
-        })
-        .sort((a, b) => b.daysCount - a.daysCount || b.passCount - a.passCount || a.studentName.localeCompare(b.studentName, "zh-CN"));
-
-      const rosterCount = students.length;
-      const presentCount = students.filter((s) => s.daysCount > 0).length;
-      const zeroCount = rosterCount - presentCount;
-      const personDays = students.reduce((sum, s) => sum + s.daysCount, 0);
-      const presentRate = rosterCount ? Number(((presentCount / rosterCount) * 100).toFixed(1)) : 0;
-
-      // Count the entire interval even when a dense day-by-student grid would be too large.
-      const totalCalendarDays = (Date.parse(dateTo) - Date.parse(dateFrom)) / 86400000 + 1;
-      const dailyTrendAvailable = totalCalendarDays <= 3660;
-      const allDays = dailyTrendAvailable ? enumerateDateRange(dateFrom, dateTo) : [];
-      const matrixAvailable = allDays.length > 0 && totalCalendarDays * rosterCount <= 1_000_000;
-      const countsByDate = new Map();
-      for (const student of students) {
-        for (const day of student.dates) countsByDate.set(day, (countsByDate.get(day) || 0) + 1);
-      }
-      const dailyPersonDays = allDays.map((date) => ({ date, count: countsByDate.get(date) || 0 }));
-      const monthGroupsMap = new Map();
-      for (const d of includeMatrix && matrixAvailable ? allDays : []) {
-        const key = d.slice(0, 7);
-        if (!monthGroupsMap.has(key)) monthGroupsMap.set(key, []);
-        monthGroupsMap.get(key).push(d);
-      }
-
-      const months = [...monthGroupsMap.entries()].map(([monthKey, days]) => {
-        const [year, month] = monthKey.split("-");
-        const dailyTotals = days.map(() => 0);
-        const rows = students.map((student) => {
-          const dateSet = new Set(student.dates);
-          let rowTotal = 0;
-          const cells = days.map((day, idx) => {
-            const present = dateSet.has(day);
-            if (present) {
-              rowTotal += 1;
-              dailyTotals[idx] += 1;
-            }
-            return present;
-          });
-          return { id: student.id, studentName: student.studentName, advisorName: student.advisorName, cells, total: rowTotal };
-        });
-        const grandTotal = dailyTotals.reduce((a, b) => a + b, 0);
-        return {
-          monthKey,
-          label: `${year} 年 ${Number(month)} 月`,
-          days: days.map((d) => ({ date: d, dayLabel: d.slice(8, 10) })),
-          rows,
-          dailyTotals,
-          grandTotal
-        };
+      const isTrueManager = ["developer", "admin"].includes(actor.role);
+      return buildAttendanceReport(filters, actor, {
+        includeMatrix,
+        fullLabDashboard: false,
+        allowUnrosteredFallback: isTrueManager
       });
-
-      // Advisor breakdown across scoped students (co-advised "A/B" credits each advisor in overall view)
-      const advMap = new Map();
-      for (const student of students) {
-        const keys = scope === "advisor" && advisorLabel
-          ? [advisorLabel]
-          : (() => {
-              const parts = splitAdvisorNames(student.advisorName);
-              return parts.length ? parts : ["未分配"];
-            })();
-        for (const key of keys) {
-          if (!advMap.has(key)) advMap.set(key, { advisorName: key, rosterCount: 0, presentCount: 0, zeroCount: 0, personDays: 0 });
-          const grp = advMap.get(key);
-          grp.rosterCount += 1;
-          if (student.daysCount > 0) grp.presentCount += 1;
-          else grp.zeroCount += 1;
-          grp.personDays += student.daysCount;
-        }
-      }
-      const advisorBreakdown = [...advMap.values()]
-        .map((grp) => ({
-          ...grp,
-          presentRate: grp.rosterCount ? Number(((grp.presentCount / grp.rosterCount) * 100).toFixed(1)) : 0
-        }))
-        .sort((a, b) => b.personDays - a.personDays || a.advisorName.localeCompare(b.advisorName, "zh-CN"));
-
-      // Full advisor summaries across all active roster students (powers the dedicated 导师分表 selector)
-      const allAdvMap = new Map();
-      for (const student of allActiveRoster) {
-        const stat = statsByRosterId.get(student.id) || { daysSet: new Set() };
-        const daysCount = stat.daysSet.size;
-        const parts = splitAdvisorNames(student.advisorName);
-        const keys = parts.length ? parts : ["未分配"];
-        for (const key of keys) {
-          if (!allAdvMap.has(key)) allAdvMap.set(key, { advisorName: key, rosterCount: 0, presentCount: 0, zeroCount: 0, personDays: 0 });
-          const grp = allAdvMap.get(key);
-          grp.rosterCount += 1;
-          if (daysCount > 0) grp.presentCount += 1;
-          else grp.zeroCount += 1;
-          grp.personDays += daysCount;
-        }
-      }
-      const allAdvisorSummaries = [...allAdvMap.values()]
-        .map((grp) => ({
-          ...grp,
-          presentRate: grp.rosterCount ? Number(((grp.presentCount / grp.rosterCount) * 100).toFixed(1)) : 0
-        }))
-        .sort((a, b) => b.personDays - a.personDays || b.rosterCount - a.rosterCount || a.advisorName.localeCompare(b.advisorName, "zh-CN"));
-
-      let defaultAdvisor = "";
-      if (actor && hasRoster) {
-        const matchedOwn = allActiveRoster.find((item) => rosterMatchesAdvisor(item, actor.displayName, actor.id));
-        if (matchedOwn) {
-          const parts = splitAdvisorNames(matchedOwn.advisorName);
-          defaultAdvisor = parts.includes(actor.displayName) ? actor.displayName : (parts[0] || matchedOwn.advisorName);
-        }
-      }
-      if (!defaultAdvisor && allAdvisorSummaries.length) {
-        defaultAdvisor = allAdvisorSummaries[0].advisorName;
-      }
-
-      const unmatchedPeople = scope === "all"
-        ? [...unmatchedMap.values()]
-          .map((item) => ({ personName: item.personName, employeeNo: item.employeeNo, daysCount: item.daysSet.size, passCount: item.passCount }))
-          .sort((a, b) => b.passCount - a.passCount)
-        : [];
-
-      const availableMonths = [...new Set(
-        database.prepare("SELECT DISTINCT substr(event_date, 1, 7) AS m FROM attendance_events ORDER BY m DESC").all().map((r) => r.m).filter(Boolean)
-      )];
-
-      return {
-        scope,
-        isManager,
-        hasRoster,
-        hasBoundStudents,
-        advisorLabel,
-        defaultAdvisor: isManager ? defaultAdvisor : advisorLabel,
-        reportTitle: scope === "advisor" ? `${advisorLabel} · 导师分表` : "管理总表",
-        range: {
-          dateFrom,
-          dateTo,
-          totalCalendarDays,
-          matrixAvailable,
-          dailyTrendAvailable,
-          datasetMinDate: bounds?.min_date || "",
-          datasetMaxDate: bounds?.max_date || "",
-          availableMonths
-        },
-        advisors: isManager ? advisorNames : [],
-        allAdvisorSummaries: isManager ? allAdvisorSummaries : [],
-        summary: { rosterCount, presentCount, zeroCount, personDays, presentRate },
-        students,
-        months,
-        dailyPersonDays,
-        advisorBreakdown: isManager ? advisorBreakdown : [],
-        unmatchedPeople: isManager ? unmatchedPeople : []
-      };
     },
 
     getDashboardSummary(filters = {}, actor = null) {
@@ -2419,17 +3418,18 @@ export function createService(database) {
       const dedupe = filters.dedupe !== false && filters.dedupe !== "false";
       const excludeTest = filters.excludeTest !== false && filters.excludeTest !== "false";
 
-      const bounds = database.prepare("SELECT MIN(event_date) AS min_date, MAX(event_date) AS max_date FROM attendance_events").get();
       const todayIso = todayInShanghai();
+      const bounds = database.prepare("SELECT MIN(event_date) AS min_date, MAX(event_date) AS max_date FROM attendance_events WHERE event_date <= ?").get(todayIso);
+      const futureEventCount = database.prepare("SELECT COUNT(*) AS count FROM attendance_events WHERE event_date > ?").get(todayIso).count;
       const anchorDate = bounds?.max_date || todayIso;
       const dateFrom = range === "7d" ? subtractDaysIso(anchorDate, 6) : range === "30d" ? subtractDaysIso(anchorDate, 29) : (bounds?.min_date || subtractDaysIso(anchorDate, 29));
       const dateTo = anchorDate;
       const daysSinceLatestRecord = bounds?.max_date
-        ? Math.max(0, Math.round((Date.parse(`${todayIso}T00:00:00Z`) - Date.parse(`${bounds.max_date}T00:00:00Z`)) / 86400000))
+        ? Math.round((Date.parse(`${todayIso}T00:00:00Z`) - Date.parse(`${bounds.max_date}T00:00:00Z`)) / 86400000)
         : null;
 
-      const attendance = this.getAttendanceSummary({ dateFrom: range === "all" ? "" : dateFrom, dateTo: range === "all" ? "" : dateTo, dedupe, excludeTest });
-      const report = this.getAttendanceReport({ dateFrom, dateTo }, actor, { includeMatrix: false, allowFullLabSummary: true });
+      const attendance = this.getAttendanceSummary({ dateFrom: range === "all" ? "" : dateFrom, dateTo: range === "all" ? todayIso : dateTo, dedupe, excludeTest });
+      const report = buildAttendanceReport({ dateFrom, dateTo }, actor, { includeMatrix: false, fullLabDashboard: true, allowUnrosteredFallback: false });
       const labs = database.prepare("SELECT * FROM laboratories ORDER BY sort_order, name").all().map(mapLaboratory);
       const selectedLab = laboratoryId ? labs.find((item) => item.id === laboratoryId) || null : null;
 
@@ -2522,9 +3522,10 @@ export function createService(database) {
           dateTo: report.range.dateTo,
           totalCalendarDays: report.range.totalCalendarDays,
           dailyTrendAvailable: report.range.dailyTrendAvailable,
-          datasetMinDate: attendance.range.datasetMinDate,
-          datasetMaxDate: attendance.range.datasetMaxDate,
+          datasetMinDate: bounds?.min_date || "",
+          datasetMaxDate: bounds?.max_date || "",
           daysSinceLatestRecord,
+          futureEventCount,
           latestImportAt: attendance.range.latestImportAt,
           generatedAt: new Date().toISOString(),
           laboratoryId: selectedLab?.id || "",

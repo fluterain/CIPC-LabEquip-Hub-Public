@@ -333,6 +333,10 @@ export function createApp(service, {
 
       if (request.method === "GET" && url.pathname === "/api/attendance/report") {
         const user = requireUser(request);
+        // Allow developers to preview the exact member-scoped report (strictly downgrade-only).
+        const effectiveActor = user.role === "developer" && url.searchParams.get("simulateRole") === "member"
+          ? { ...user, role: "member" }
+          : user;
         sendJson(response, 200, {
           data: service.getAttendanceReport({
             month: url.searchParams.get("month") || "",
@@ -340,7 +344,7 @@ export function createApp(service, {
             dateTo: url.searchParams.get("dateTo") || "",
             advisor: url.searchParams.get("advisor") || "",
             query: url.searchParams.get("q") || ""
-          }, user)
+          }, effectiveActor)
         }, corsHeaders);
         return;
       }
@@ -361,7 +365,7 @@ export function createApp(service, {
 
       if (request.method === "POST" && url.pathname === "/api/attendance/roster/import") {
         const actor = requireUser(request, { roles: ["developer", "admin"] });
-        const input = await readJson(request, { maxBytes: 15_000_000 });
+        const input = await readJson(request, { maxBytes: 15_500_000 });
         sendJson(response, 201, { data: service.importAttendanceRoster(input, actor) }, corsHeaders);
         return;
       }
@@ -428,7 +432,7 @@ export function createApp(service, {
 
       if (request.method === "POST" && url.pathname === "/api/attendance/import") {
         const actor = requireUser(request, { roles: ["developer", "admin"] });
-        const input = await readJson(request, { maxBytes: 15_000_000 });
+        const input = await readJson(request, { maxBytes: 15_500_000 });
         sendJson(response, 201, { data: service.importAttendance(input, actor) }, corsHeaders);
         return;
       }
@@ -619,7 +623,7 @@ export function startServer({
   const service = createService(database);
   const updateManager = process.env.UPDATE_ENABLED === "true" ? createUpdateManager({
     repository: process.env.UPDATE_REPOSITORY,
-    currentVersion: resolveAppVersion(process.env.APP_VERSION || "1.4.12"),
+    currentVersion: resolveAppVersion(process.env.APP_VERSION || "1.6.1"),
     requestFile: process.env.UPDATE_REQUEST_FILE || "/var/lib/cipc-labequip/data/upgrade/request.json",
     statusFile: process.env.UPDATE_STATUS_FILE || "/var/lib/cipc-labequip/data/upgrade/status.json"
   }) : null;

@@ -108,9 +108,16 @@ export function runImportAttendanceRosterCli(argv = process.argv.slice(2)) {
       { fileName, contentBase64: buffer.toString("base64") },
       { id: null, username: "cli-import", displayName: "命令行导入", role: "admin" }
     );
+    const conflicts = Array.isArray(result.conflicts) ? result.conflicts : [];
     console.log(`[导入成功] 数据库：${resolvedDb}`);
-    console.log(`文件：${result.fileName} · 总计 ${result.total} 人 · 新增 ${result.inserted} 人 · 更新 ${result.updated} 人 · 跳过 ${result.skipped} 行`);
+    console.log(`文件：${result.fileName} · 总计 ${result.total} 人 · 新增 ${result.inserted} 人 · 更新 ${result.updated} 人 · 跳过空行 ${result.skipped} 行 · 冲突跳过 ${conflicts.length} 条`);
     console.log(`涉及导师（${advisors.length} 位）：${advisors.join("、") || "无"}`);
+    if (conflicts.length) {
+      console.warn("[警告] 以下记录存在标识冲突或歧义，已自动跳过，请补填学号或手动核对：");
+      for (const item of conflicts) {
+        console.warn(`  - ${item.studentName}（目标导师：${item.advisorName || "未填"}）：${item.reason}`);
+      }
+    }
     return { exitCode: 0, result };
   } finally {
     db.close();

@@ -2,12 +2,12 @@
 
 实验室资源平台是实验室内部的设备台账、设备/会议室预约、维修保养、采购记录和操作审计平台。
 
-- 最新代码版本：`v1.6.0`
+- 最新代码版本：`v1.6.1`
 - 推荐部署环境：Ubuntu 22.04 / 24.04 LTS，Node.js 22-24，Docker Engine + Compose
 - 推荐使用方式：校内局域网部署，不开放公网 API
 - 数据存储：单机 SQLite，生产数据与代码目录分离
 
-> `v1.6.0` 已正式发布，新增与「会议室预约」同级并列的「设备预约」独立入口，收口考勤名单与门禁记录维护权限至管理员专属，实现普通用户（老师）登录后考勤统计仅查看本人名下学生分表，升级「导入门禁记录」为「3楼门禁 / 4楼门禁」双上传框，并优化运行统计「最新 7 天 / 最新 30 天」口径标识；新部署与升级固定使用 `v1.6.0` 标签。版本差异见 [版本矩阵](docs/VERSION_MATRIX.md)，Dockge 升级见 [v1.6.0 老师服务器升级与考勤导入手册](docs/TEACHER_UPGRADE_GUIDE_v1.6.0.md)。
+> `v1.6.1` 已正式发布（在 `v1.6.0` 基础上完成独立安全与稳定性审计修复）：建立多对多导师账号绑定与换导师即时撤权机制、加固同名账号与跨账号退出清理、将 Nginx 反向代理上传上限统一提升至 16 MB 以支持 10 MB 门禁表上传、支持双门禁上传中断取消与未来日期隔离；新部署与升级请固定使用 `v1.6.1` 标签。版本差异见 [版本矩阵](docs/VERSION_MATRIX.md)，Dockge 升级见 [v1.6.1 老师服务器升级与考勤导入手册](docs/TEACHER_UPGRADE_GUIDE_v1.6.1.md)。
 
 ## Ubuntu 22.04 上用 Dockge 部署（实验室端口 5255）
 
@@ -107,7 +107,7 @@ sudo usermod -aG docker "$USER"
 ```bash
 sudo install -d -m 0755 -o "$USER" -g "$USER" /opt/cipc-labequip
 
-git clone --branch v1.6.0 --depth 1 \
+git clone --branch v1.6.1 --depth 1 \
   https://github.com/fluterain/CIPC-LabEquip-Hub-Public.git \
   /opt/cipc-labequip/current
 
@@ -345,7 +345,7 @@ curl -v http://127.0.0.1:4000/api/health
 
 从 v1.4.0 起，学校部署可以安装一次 `cipc-labequip-upgrade.path`。开发者在“系统升级”页面检查正式稳定版后，服务器会自动完成数据库备份、下载、测试、切换和健康检查。升级代理由 systemd 独立运行，网页不会直接执行服务器命令。
 
-已经部署 v1.3.0 及之后版本的学校，可直接执行 [v1.4.14 一键升级命令](docs/RELEASE_AND_MIGRATION.md#upgrade-v1-4-14)。命令固定从 GitHub `v1.4.14` 标签下载入口，不要求老师理解 Git；升级前后检查、日志查看和失败处理见 [发布、迁移与部署流程](docs/RELEASE_AND_MIGRATION.md) 以及 [局域网部署说明](deploy/lan/README.md)。数据库回滚仍需管理员按备份恢复流程显式执行。
+已经部署 Dockge（5255 端口）的学校，请优先按 [v1.6.1 老师服务器升级与考勤导入手册](docs/TEACHER_UPGRADE_GUIDE_v1.6.1.md) 执行一键升级；早期基于 systemd（8080 端口）从 v1.3.0 升级的参考命令见 [发布、迁移与部署流程](docs/RELEASE_AND_MIGRATION.md#upgrade-v1-4-14) 与 [局域网部署说明](deploy/lan/README.md)。数据库回滚仍需管理员按备份恢复流程显式执行。
 
 ## 本地开发
 
@@ -365,6 +365,8 @@ pnpm check
 
 ## 版本与文档
 
+- [v1.6.1 发布说明](docs/RELEASE_NOTES_v1.6.1.md)
+- [v1.6.1 老师服务器升级与考勤导入手册](docs/TEACHER_UPGRADE_GUIDE_v1.6.1.md)
 - [v1.6.0 发布说明](docs/RELEASE_NOTES_v1.6.0.md)
 - [v1.6.0 老师服务器升级与考勤导入手册](docs/TEACHER_UPGRADE_GUIDE_v1.6.0.md)
 - [v1.5.2 发布说明](docs/RELEASE_NOTES_v1.5.2.md)

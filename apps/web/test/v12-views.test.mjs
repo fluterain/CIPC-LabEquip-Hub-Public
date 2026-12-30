@@ -163,9 +163,23 @@ test("manual upgrade instructions never fall back to a stale hard-coded release"
   assert.match(app, /manualCopy\.disabled = true/);
 });
 
-test("release assets use a fresh cache-busting version", () => {
-  assert.match(html, /styles\.css\?v=1\.6\.0/);
-  assert.match(html, /app\.js\?v=1\.6\.0/);
+test("release assets and deployment configs stay aligned with package.json version", () => {
+  const pkg = JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8"));
+  const tutorialHtml = readFileSync(new URL("../tutorial.html", import.meta.url), "utf8");
+  const lanService = readFileSync(new URL("../../../deploy/lan/cipc-labequip-api.service", import.meta.url), "utf8");
+  const vpsService = readFileSync(new URL("../../../deploy/vps/cipc-labequip-api.service", import.meta.url), "utf8");
+  const dockgeNginx = readFileSync(new URL("../../../deploy/dockge/nginx.conf.template", import.meta.url), "utf8");
+  const lanNginx = readFileSync(new URL("../../../deploy/lan/nginx.conf", import.meta.url), "utf8");
+  const vpsNginx = readFileSync(new URL("../../../deploy/vps/nginx.conf", import.meta.url), "utf8");
+  const vEsc = pkg.version.replaceAll(".", "\\.");
+  assert.match(html, new RegExp(`styles\\.css\\?v=${vEsc}`));
+  assert.match(html, new RegExp(`app\\.js\\?v=${vEsc}`));
+  assert.match(tutorialHtml, new RegExp(`tutorial\\.js\\?v=${vEsc}`));
+  assert.match(lanService, new RegExp(`APP_VERSION=${vEsc}`));
+  assert.match(vpsService, new RegExp(`APP_VERSION=${vEsc}`));
+  for (const nginxConf of [dockgeNginx, lanNginx, vpsNginx]) {
+    assert.match(nginxConf, /client_max_body_size\s+16m;/);
+  }
 });
 
 

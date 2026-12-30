@@ -308,8 +308,8 @@ const HIKVISION_HEADER_ALIASES = {
   employeeNo: ["工号", "人员编号", "编号", "employee_no", "employeeno"],
   personName: ["姓名", "人员姓名", "名字", "name", "person_name"],
   cardNo: ["卡号", "门禁卡号", "card_no", "cardno"],
-  majorType: ["事件主类型", "主类型", "事件类型", "major_type"],
-  minorType: ["事件次类型", "次类型", "事件详情", "事件描述", "minor_type"],
+  majorType: ["事件主类型", "主类型", "major_type", "事件类型"],
+  minorType: ["事件次类型", "次类型", "minor_type"],
   eventTime: ["时间", "打卡时间", "事件时间", "发生时间", "time", "event_time"],
   remoteHost: ["远程主机地址", "远程IP", "remote_host"],
   doorNo: ["门编号", "门号", "door_no"],
@@ -318,6 +318,8 @@ const HIKVISION_HEADER_ALIASES = {
   attendanceState: ["考勤状态", "打卡状态", "状态", "attendance_state"],
   serialNo: ["流水号", "序号", "事件流水号", "serial_no"]
 };
+const LEGACY_PAIRED_MINOR_ALIASES = ["事件详情", "事件描述"];
+const FALLBACK_SINGLE_MINOR_ALIASES = ["事件类型", "event_type"];
 
 export function normalizeEventTimestamp(raw) {
   const value = String(raw || "").trim();
@@ -382,18 +384,42 @@ export function parseAttendanceRecords(buffer, fileName = "") {
   let columnMap = null;
 
   for (let rowIndex = 0; rowIndex < Math.min(rows.length, 10); rowIndex += 1) {
-    const row = rows[rowIndex];
+    const normalizedCells = rows[rowIndex].map((cell) => String(cell || "").trim().toLowerCase());
     const candidate = {};
-    row.forEach((cell, colIndex) => {
-      const normalized = String(cell || "").trim().toLowerCase();
-      for (const [key, aliases] of Object.entries(HIKVISION_HEADER_ALIASES)) {
-        if (candidate[key] !== undefined) continue;
-        if (aliases.some((alias) => alias.toLowerCase() === normalized)) {
+    for (const [key, aliases] of Object.entries(HIKVISION_HEADER_ALIASES)) {
+      for (const alias of aliases) {
+        const target = alias.toLowerCase();
+        const colIndex = normalizedCells.findIndex((cell) => cell === target);
+        if (colIndex !== -1) {
           candidate[key] = colIndex;
+          break;
         }
       }
-    });
-    if (candidate.eventTime !== undefined && (candidate.minorType !== undefined || candidate.personName !== undefined || candidate.attendanceState !== undefined)) {
+    }
+    // Support legacy paired Hikvision exports (e.g. "事件类型" + "事件详情"/"事件描述") without accepting
+    // arbitrary non-Hikvision tables that only carry a generic "事件描述" column.
+    if (candidate.minorType === undefined && candidate.majorType !== undefined) {
+      for (const alias of LEGACY_PAIRED_MINOR_ALIASES) {
+        const target = alias.toLowerCase();
+        const colIndex = normalizedCells.findIndex((cell, idx) => idx !== candidate.majorType && cell === target);
+        if (colIndex !== -1) {
+          candidate.minorType = colIndex;
+          break;
+        }
+      }
+    }
+    if (candidate.minorType === undefined) {
+      for (const alias of FALLBACK_SINGLE_MINOR_ALIASES) {
+        const target = alias.toLowerCase();
+        const colIndex = normalizedCells.findIndex((cell) => cell === target);
+        if (colIndex !== -1) {
+          candidate.minorType = colIndex;
+          if (candidate.majorType === colIndex) delete candidate.majorType;
+          break;
+        }
+      }
+    }
+    if (candidate.eventTime !== undefined && candidate.minorType !== undefined) {
       headerRowIndex = rowIndex;
       columnMap = candidate;
       break;
@@ -401,7 +427,7 @@ export function parseAttendanceRecords(buffer, fileName = "") {
   }
 
   if (headerRowIndex < 0 || !columnMap) {
-    throw new Error("未识别到海康门禁/考勤表头（需包含“时间”以及“事件次类型”或“姓名”列）");
+    throw new Error("未识别到海康门禁《事件列表》表头（必须包含“时间”和“事件次类型”列）");
   }
 
   const records = [];
@@ -422,7 +448,7 @@ export function parseAttendanceRecords(buffer, fileName = "") {
     const personName = readCell(row, "personName").slice(0, 100);
     const cardNo = readCell(row, "cardNo").slice(0, 64);
     const majorType = (readCell(row, "majorType") || "事件").slice(0, 40);
-    const minorType = (readCell(row, "minorType") || (personName ? "人脸认证通过" : "门禁事件")).slice(0, 120);
+    const minorType = (readCell(row, "minorType") || "门禁事件").slice(0, 120);
     const remoteHost = readCell(row, "remoteHost").slice(0, 64);
     const doorNo = readCell(row, "doorNo").slice(0, 20);
     const readerNo = readCell(row, "readerNo").slice(0, 20);
@@ -458,11 +484,11 @@ export function parseAttendanceRecords(buffer, fileName = "") {
 }
 
 const ROSTER_HEADER_ALIASES = {
-  studentName: ["姓名", "学生姓名", "成员姓名", "name", "student_name"],
+  studentName: ["学生姓名", "姓名", "成员姓名", "student_name", "name"],
   studentNo: ["学号", "学生编号", "student_no", "studentno"],
   employeeNo: ["门禁工号", "工号", "人员编号", "employee_no", "employeeno"],
-  advisorName: ["导师", "导师姓名", "指导教师", "指导老师", "责任导师", "advisor", "advisor_name"],
-  degreeLevel: ["层次", "培养层次", "硕士/博士", "博士/硕士", "硕博", "学位", "类别", "学生类别", "学历", "degree", "degree_level"],
+  advisorName: ["导师姓名", "导师", "指导教师", "指导老师", "责任导师", "advisor_name", "advisor"],
+  degreeLevel: ["硕士/博士", "博士/硕士", "培养层次", "层次", "硕博", "学位", "类别", "学生类别", "学历", "degree_level", "degree"],
   notes: ["备注", "说明", "notes"]
 };
 
@@ -474,17 +500,18 @@ export function parseRosterRecords(buffer, fileName = "") {
   let headerRowIndex = -1;
   let columnMap = null;
   for (let rowIndex = 0; rowIndex < Math.min(rows.length, 10); rowIndex += 1) {
-    const row = rows[rowIndex];
+    const normalizedCells = rows[rowIndex].map((cell) => String(cell || "").trim().toLowerCase());
     const candidate = {};
-    row.forEach((cell, colIndex) => {
-      const normalized = String(cell || "").trim().toLowerCase();
-      for (const [key, aliases] of Object.entries(ROSTER_HEADER_ALIASES)) {
-        if (candidate[key] !== undefined) continue;
-        if (aliases.some((alias) => alias.toLowerCase() === normalized)) {
+    for (const [key, aliases] of Object.entries(ROSTER_HEADER_ALIASES)) {
+      for (const alias of aliases) {
+        const target = alias.toLowerCase();
+        const colIndex = normalizedCells.findIndex((cell) => cell === target);
+        if (colIndex !== -1) {
           candidate[key] = colIndex;
+          break;
         }
       }
-    });
+    }
     if (candidate.studentName !== undefined) {
       headerRowIndex = rowIndex;
       columnMap = candidate;
