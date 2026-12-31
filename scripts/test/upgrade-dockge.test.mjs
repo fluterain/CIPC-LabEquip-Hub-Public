@@ -617,10 +617,10 @@ test("nginx.conf.template client_max_body_size quick checker handles standard te
 });
 
 test("manual recovery validator enforces strict SemVer 2.0.0, mandatory oldVersion, and path boundary identically in script and guide", (t) => {
-  const guidePath = path.join(REPO_ROOT, "docs", "TEACHER_UPGRADE_GUIDE_v1.6.1.md");
+  const guidePath = path.join(REPO_ROOT, "docs", "TEACHER_UPGRADE_GUIDE_v1.6.2.md");
   const guideText = fs.readFileSync(guidePath, "utf8");
   const docMatch = guideText.match(/python3 - "\$STACK_DIR" "\$STATE_FILE" <<'PY'\n([\s\S]*?)\nPY/);
-  assert.ok(docMatch, "Expected recovery validator Python snippet in TEACHER_UPGRADE_GUIDE_v1.6.1.md");
+  assert.ok(docMatch, "Expected recovery validator Python snippet in TEACHER_UPGRADE_GUIDE_v1.6.2.md");
   const docPy = docMatch[1];
 
   // Expand print_manual_recovery_guide through real bash to verify unquoted heredoc escaping!

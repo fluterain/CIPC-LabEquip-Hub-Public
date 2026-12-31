@@ -73,7 +73,7 @@ const roleDefinitions = {
   member: { label: "普通用户", avatar: "用", views: ["cockpit", "overview", "equipment-booking", "attendance", "calendar", "my-reservations", "meeting-rooms", "equipment", "maintenance", "records"], guideSections: ["practice", "start", "equipment", "reservation", "records", "statistics", "faq"] }
 };
 const roleGuideContent = {
-  developer: `<p class="guide-eyebrow">DEVELOPER VIEW</p><h3>开发者工作指南</h3><p class="guide-lead">开发者负责版本发布、升级验证、权限边界检查和高风险数据操作。日常使用建议遵循“先检查、再备份、后操作”的顺序。</p><div class="guide-status-list"><div><span class="pill-dot green"></span><strong>日常巡检</strong><p>登录后查看日常工作台、运行统计与考勤数据、系统升级状态和操作审计，确认 API 与页面数据正常。</p></div><div><span class="pill-dot orange"></span><strong>模拟视图</strong><p>左下角角色切换只改变界面展示，不会改变真实服务端权限；测试完成后切回开发者视图。</p></div><div><span class="pill-dot blue"></span><strong>升级纪律</strong><p>正式发布前必须通过测试；升级前确认备份成功，升级后检查 API、Web、数据库和定时任务。</p></div></div><ol class="guide-steps"><li><span>1</span><div><strong>检查系统状态</strong><p>查看日常工作台、统计分析、操作审计和系统升级页；发现网络错误时先刷新，不要连续重复提交。</p></div></li><li><span>2</span><div><strong>验证业务变更</strong><p>新增或编辑实验室、设备、会议室、考勤名单和成员后，检查下拉选项、统计报表与审计记录是否同步。</p></div></li><li><span>3</span><div><strong>执行版本升级</strong><p>在系统升级页检查稳定版，阅读版本说明后点击升级；若升级服务不可用，使用页面提供的手动命令。</p></div></li><li><span>4</span><div><strong>保留回滚证据</strong><p>记录升级版本、时间、数据库快照和上一 release 路径；数据恢复与代码回滚分开处理。</p></div></li></ol><div class="guide-note warning"><strong>高风险操作</strong><p>强制删除设备、删除考勤导入批次、重置密码、修改成员角色和停用实验室前，先核对对象、关联记录和备份状态。</p></div><div class="guide-actions"><button class="secondary-button guide-view-link" data-target-view="update" type="button">打开系统升级</button><button class="primary-button guide-view-link" data-target-view="audit" type="button">查看操作审计 <span>→</span></button></div>`,
+  developer: `<p class="guide-eyebrow">DEVELOPER VIEW</p><h3>开发者工作指南</h3><p class="guide-lead">开发者负责版本发布、升级验证、权限边界检查和高风险数据操作。日常使用建议遵循“先检查、再备份、后操作”的顺序。</p><div class="guide-status-list"><div><span class="pill-dot green"></span><strong>日常巡检</strong><p>登录后默认进入运行统计，结合日常工作台、考勤数据、系统升级状态和操作审计，确认 API 与页面数据正常。</p></div><div><span class="pill-dot orange"></span><strong>模拟视图</strong><p>左下角角色切换只改变界面展示，不会改变真实服务端权限；测试完成后切回开发者视图。</p></div><div><span class="pill-dot blue"></span><strong>升级纪律</strong><p>正式发布前必须通过测试；升级前确认备份成功，升级后检查 API、Web、数据库和定时任务。</p></div></div><ol class="guide-steps"><li><span>1</span><div><strong>检查系统状态</strong><p>查看运行统计、日常工作台、考勤统计、操作审计和系统升级页；发现网络错误时先刷新，不要连续重复提交。</p></div></li><li><span>2</span><div><strong>验证业务变更</strong><p>新增或编辑实验室、设备、会议室、考勤名单和成员后，检查下拉选项、统计报表与审计记录是否同步。</p></div></li><li><span>3</span><div><strong>执行版本升级</strong><p>在系统升级页检查稳定版，阅读版本说明后点击升级；若升级服务不可用，使用页面提供的手动命令。</p></div></li><li><span>4</span><div><strong>保留回滚证据</strong><p>记录升级版本、时间、数据库快照和上一 release 路径；数据恢复与代码回滚分开处理。</p></div></li></ol><div class="guide-note warning"><strong>高风险操作</strong><p>强制删除设备、删除考勤导入批次、重置密码、修改成员角色和停用实验室前，先核对对象、关联记录和备份状态。</p></div><div class="guide-actions"><button class="secondary-button guide-view-link" data-target-view="update" type="button">打开系统升级</button><button class="primary-button guide-view-link" data-target-view="audit" type="button">查看操作审计 <span>→</span></button></div>`,
   admin: `<p class="guide-eyebrow">ADMIN VIEW</p><h3>系统管理员工作指南</h3><p class="guide-lead">系统管理员负责日常资源、考勤数据与成员维护，不负责发布代码。所有修改都会写入操作审计，建议按业务流程逐项核对。</p><div class="guide-status-list"><div><span class="pill-dot green"></span><strong>资源与考勤维护</strong><p>维护实验室、空间、设备、会议室、维修保养、采购记录，以及学生与导师考勤名单和 3楼/4楼门禁记录导入。</p></div><div><span class="pill-dot blue"></span><strong>成员维护</strong><p>创建成员、分配实验室、调整普通用户与管理员角色、重置其他成员密码。</p></div><div><span class="pill-dot orange"></span><strong>变更留痕</strong><p>完成批量或重要修改后，进入操作审计确认记录已经生成。</p></div></div><ol class="guide-steps"><li><span>1</span><div><strong>先维护空间</strong><p>在实验室与空间中确认名称、编号、别名、排序和启用状态，再新增设备或成员。</p></div></li><li><span>2</span><div><strong>再维护资源与考勤</strong><p>新增设备时填写唯一资产编号；名单一次导入永久保存，每月在「考勤统计」通过双框导入 3楼/4楼门禁记录，核对总表与各导师分表。</p></div></li><li><span>3</span><div><strong>最后维护账号</strong><p>新账号使用初始密码首次登录后必须改密；临时密码只通过受控渠道交付。</p></div></li><li><span>4</span><div><strong>完成后核对</strong><p>刷新台账、统计分析、成员和日历，检查关联实验室名称与考勤数据是否正确。</p></div></li></ol><div class="guide-note warning"><strong>删除与重置</strong><p>含历史记录的设备只有在确认关联数量和备份状态后才执行强制删除；密码重置会使旧会话失效。</p></div><div class="guide-actions"><button class="secondary-button guide-view-link" data-target-view="members" type="button">维护成员与空间</button><button class="primary-button guide-view-link" data-target-view="attendance" type="button">查看考勤统计 <span>→</span></button></div>`,
   member: `<p class="guide-eyebrow">MEMBER VIEW</p><h3>普通用户工作指南</h3><p class="guide-lead">普通用户可以预约设备与会议室、查看运行统计与本人名下学生考勤分表、录入业务记录。提交前请认真核对时间、用途、实验室和设备编号。</p><div class="guide-status-list"><div><span class="pill-dot green"></span><strong>可以做什么</strong><p>在「设备预约」「会议室预约」发起预约，查看「运行统计」全室总览，在「考勤统计」查看并导出本人名下学生的考勤分表，新增设备、维修保养和采购记录，取消本人未开始预约。</p></div><div><span class="pill-dot orange"></span><strong>需要联系管理员</strong><p>忘记密码、账号信息错误、实验室分配、考勤名单变动或门禁记录导入、以及预约冲突协调。</p></div></div><ol class="guide-steps"><li><span>1</span><div><strong>登录并改密</strong><p>首次登录或密码重置后先设置新密码，离开公共电脑前点击退出。</p></div></li><li><span>2</span><div><strong>查询与预约资源</strong><p>在日常工作台查看当天安排；在左侧「设备预约」「会议室预约」直接选资源预约；在「设备台账」检索详细参数。</p></div></li><li><span>3</span><div><strong>查看统计与本人考勤分表</strong><p>在「运行统计」查看全室宏观运行情况；在「考勤统计」查看本人名下学生到岗汇总、逐日矩阵并导出 CSV 或 PDF。</p></div></li><li><span>4</span><div><strong>补全业务记录</strong><p>维修、保养和采购记录应写清日期、费用、供应商和处理说明，便于后续追溯。</p></div></li></ol><div class="guide-note"><strong>预约已生效</strong><p>提交成功后预约立即生效。预约开始前可以取消本人预约，开始后请联系管理员协调。</p></div><div class="guide-actions"><button class="secondary-button guide-view-link" data-target-view="equipment-booking" type="button">打开设备预约</button><button class="primary-button guide-view-link" data-target-view="attendance" type="button">查看考勤统计 <span>→</span></button></div>`
 }
@@ -2279,7 +2279,7 @@ document.addEventListener("keydown", trapDialogFocus);
 
 function switchView(view) {
   document.querySelectorAll(".workspace-view").forEach((item) => item.classList.remove("active"));
-  document.querySelector(`#${viewMap[view] || viewMap.overview}`).classList.add("active");
+  document.querySelector(`#${viewMap[view] || viewMap.cockpit}`).classList.add("active");
   document.body.classList.toggle("cockpit-active", view === "cockpit");
   if (view !== "cockpit") {
     document.body.classList.remove("cockpit-fullscreen");
@@ -2704,7 +2704,10 @@ function applyRoleView(role, announce = false) {
   document.querySelector(".directory-actions").hidden = !canManageEquipment;
 
   const activeView = document.querySelector(".nav-item.active")?.dataset.view;
-  if (!definition.views.includes(activeView)) document.querySelector('[data-view="overview"]').click();
+  if (!definition.views.includes(activeView)) {
+    const fallbackView = definition.views.includes("cockpit") ? "cockpit" : "overview";
+    document.querySelector(`[data-view="${fallbackView}"]`).click();
+  }
   if (!canManageMembers) {
     auditRequestId += 1;
     resetPasswordRequestId += 1;
@@ -3254,7 +3257,7 @@ async function enterApplication() {
   document.querySelector(".workspace-button > span:first-child").lastChild.textContent = " 全部实验室";
   applyRoleView(currentRole);
   resetStatistics();
-  document.querySelector('[data-view="overview"]').click();
+  document.querySelector('[data-view="cockpit"]').click();
   scheduleGreetingRefresh();
   if (typeof startReservationStatusRefresh === "function") startReservationStatusRefresh();
 }
@@ -3955,7 +3958,7 @@ document.querySelectorAll(".nav-item").forEach((button) => button.addEventListen
   document.querySelectorAll(".nav-item").forEach((item) => item.classList.remove("active"));
   button.classList.add("active");
   document.querySelector("#breadcrumb-group").textContent = button.closest(".nav-group").querySelector(".nav-label").textContent;
-  document.querySelector("#breadcrumb-current").textContent = viewLabels[button.dataset.view] || "日常工作台";
+  document.querySelector("#breadcrumb-current").textContent = viewLabels[button.dataset.view] || "运行统计";
   switchView(button.dataset.view);
   if (window.innerWidth <= 760) document.querySelector(".sidebar").classList.remove("mobile-open");
 }));

@@ -66,7 +66,7 @@ function harness(overrides = {}) {
   return { context, node, calls, toasts, closed, run: text => vm.runInContext(text, context) };
 }
 
-test("login loads only daily and role-specific data and opens the same workbench for all roles", async () => {
+test("login loads only daily and role-specific data and opens running statistics for all roles", async () => {
   for (const role of ["member", "admin", "developer"]) {
     const calls = [];
     const h = harness({
@@ -86,7 +86,7 @@ test("login loads only daily and role-specific data and opens the same workbench
     h.run(functionSource("loadApplicationData"));
     h.run(functionSource("enterApplication"));
     await h.context.enterApplication();
-    assert.deepEqual(selected, ["overview"]);
+    assert.deepEqual(selected, ["cockpit"]);
     assert.equal(calls.some(path => /^\/(dashboard|attendance)\//.test(path)), false);
     assert.equal(h.context.users[0]?.id, role === "member" ? undefined : "staff");
     assert.equal(h.context.auditLogs[0]?.id, role === "member" ? undefined : "audit");
@@ -1234,6 +1234,7 @@ test("showLogin scrubs first-password-change inputs on 401 SESSION_EXPIRED, logi
     }
   });
   h6.node(".workspace-button > span:first-child").lastChild = {};
+  h6.node('[data-view="cockpit"]').click = () => {};
   h6.node('[data-view="overview"]').click = () => {};
   h6.run(functionSource("loadApplicationData"));
   h6.run(functionSource("enterApplication"));

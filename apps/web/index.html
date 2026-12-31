@@ -4,19 +4,19 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#f6f7f9" />
-    <title>实验室资源平台 | 仪器共享预约平台</title>
+    <title>实验室管理平台</title>
     <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=1.6.1" />
+    <link rel="stylesheet" href="./styles.css?v=1.6.2" />
   </head>
   <body class="auth-pending">
     <a class="skip-link" href="#main-content">跳至主内容</a>
     <main class="auth-screen" id="auth-screen" aria-labelledby="login-title">
       <section class="auth-brand-panel">
-        <div class="auth-brand-lockup"><span class="brand-mark">L</span><span><strong>实验室资源平台</strong><small>Laboratory Resource Hub</small></span></div>
-        <div class="auth-brand-copy"><p>LABORATORY RESOURCE PLATFORM</p><h1>实验室设备共享与预约</h1><span>统一管理设备、空间和预约排期。</span></div>
+        <div class="auth-brand-lockup"><span class="brand-mark">L</span><span><strong>实验室管理平台</strong><small>Laboratory Management Hub</small></span></div>
+        <div class="auth-brand-copy"><p>LABORATORY MANAGEMENT PLATFORM</p><h1>实验室运行与设备管理</h1><span>统一管理运行考勤、设备、空间和预约排期。</span></div>
         <div class="auth-brand-footer">INTERNAL ACCESS</div>
       </section>
       <section class="auth-form-panel">
@@ -54,8 +54,8 @@
         <div class="brand-lockup">
           <div class="brand-mark">L</div>
           <div>
-            <strong>实验室资源平台</strong>
-            <span>Laboratory Resource Hub</span>
+            <strong>实验室管理平台</strong>
+            <span>Laboratory Management Hub</span>
           </div>
         </div>
 
@@ -69,7 +69,8 @@
         <div class="sidebar-nav-scroll">
         <nav class="nav-group">
           <span class="nav-label">日常使用</span>
-          <button class="nav-item active" data-view="overview" type="button"><span class="nav-icon">⌂</span>日常工作台</button>
+          <button class="nav-item active" data-view="cockpit" type="button"><span class="nav-icon">◈</span>运行统计</button>
+          <button class="nav-item" data-view="overview" type="button"><span class="nav-icon">⌂</span>日常工作台</button>
           <button class="nav-item" data-view="equipment-booking" type="button"><span class="nav-icon">◇</span>设备预约</button>
           <button class="nav-item" data-view="meeting-rooms" type="button"><span class="nav-icon">▣</span>会议室预约</button>
           <button class="nav-item" data-view="calendar" type="button"><span class="nav-icon">◷</span>预约日历</button>
@@ -85,7 +86,6 @@
 
         <nav class="nav-group secondary-nav">
           <span class="nav-label">统计分析</span>
-          <button class="nav-item" data-view="cockpit" type="button"><span class="nav-icon">◈</span>运行统计</button>
           <button class="nav-item" data-view="attendance" type="button"><span class="nav-icon">◴</span>考勤统计</button>
         </nav>
 
@@ -124,7 +124,7 @@
       <main class="main-content" id="main-content" tabindex="-1">
         <header class="topbar">
           <button class="mobile-menu icon-button" aria-label="打开导航" type="button">☰</button>
-          <div class="breadcrumb"><span id="breadcrumb-group">日常使用</span><span>/</span><strong id="breadcrumb-current">日常工作台</strong></div>
+          <div class="breadcrumb"><span id="breadcrumb-group">日常使用</span><span>/</span><strong id="breadcrumb-current">运行统计</strong></div>
           <div class="topbar-actions">
             <div class="theme-mode-switch" role="group" aria-label="全局色调切换">
               <button class="theme-mode-btn active" data-cockpit-theme="light" aria-pressed="true" type="button" title="切换为默认浅色风格">浅色</button>
@@ -138,7 +138,7 @@
         </header>
 
         <div class="page-content">
-          <section class="workspace-view" id="cockpit-view" aria-label="实验室运行统计">
+          <section class="workspace-view active" id="cockpit-view" aria-label="实验室运行统计">
             <div class="cockpit-stage">
               <header class="cockpit-header">
                 <div class="cockpit-title-block">
@@ -514,7 +514,7 @@
             </div>
           </section>
 
-          <div class="workspace-view active" id="overview-view">
+          <div class="workspace-view" id="overview-view">
           <section class="page-heading">
             <div>
               <p class="kicker">WEDNESDAY · 23 JULY 2026</p>
@@ -594,7 +594,7 @@
             </article>
           </section>
 
-          <footer class="page-footer"><span>实验室资源平台 · 内部资源平台</span><span id="dashboard-updated-at">数据更新时间：刚刚</span></footer>
+          <footer class="page-footer"><span>实验室管理平台 · 内部管理平台</span><span id="dashboard-updated-at">数据更新时间：刚刚</span></footer>
           </div>
 
           <section class="workspace-view" id="equipment-view">
@@ -864,7 +864,7 @@
       <section class="guide-dialog" role="dialog" aria-modal="true" aria-labelledby="guide-title">
         <header class="guide-header">
           <div>
-            <p class="kicker">LABORATORY RESOURCE HUB</p>
+            <p class="kicker">LABORATORY MANAGEMENT HUB</p>
             <h2 id="guide-title">使用指南</h2>
             <p>设备查询、预约、统计与考勤管理说明</p>
           </div>
@@ -933,7 +933,7 @@
             <section class="guide-panel" id="guide-panel-statistics" data-guide-panel="statistics" role="tabpanel" aria-labelledby="guide-tab-statistics" hidden>
               <p class="guide-eyebrow">STATISTICS & ATTENDANCE</p>
               <h3>运行统计与考勤管理</h3>
-              <p class="guide-lead">左侧“统计分析”包含“运行统计”和“考勤统计”两个页面。「运行统计」面向全员开放；「考勤统计」按角色隔离——管理员可维护名单、导入 3楼/4楼门禁记录并查看总表与全部分表，普通用户（老师）登录后仅查看本人名下学生的专属考勤分表。</p>
+              <p class="guide-lead">「运行统计」位于左侧导航首位（日常工作台之前，登录后默认打开）并面向全员开放；左侧「统计分析」下的「考勤统计」按角色隔离——管理员可维护名单、导入 3楼/4楼门禁记录并查看总表与全部分表，普通用户（老师）登录后仅查看本人名下学生的专属考勤分表。</p>
               <div class="guide-definition-list">
                 <div><strong>运行统计（全员可见）</strong><p>集中展示累计到岗人天、在册人数与覆盖率、门禁识别通过率与终端告警、可用设备、预约时长、维保与已验收采购金额；支持「最新 7 天 / 最新 30 天 / 全部」按最新门禁记录回溯，以及右上角「全屏展示」。</p><span>全局总览</span></div>
                 <div><strong>考勤统计（按角色展示）</strong><p>管理员与开发者可使用「管理总表」「导师分表」「学生与导师名单」「门禁导入与原始日志」4 个页签；普通用户（老师）直接进入自己名下学生的考勤分表，支持导出 CSV 与打印/存为 A4 PDF。</p><span>权限隔离</span></div>
@@ -1095,8 +1095,8 @@
       </section>
     </div>
     <div class="toast" id="toast" role="status"><span class="toast-check">✓</span><span id="toast-message"></span></div>
-    <script src="./tutorial-api.js?v=1.6.1"></script>
-    <script src="./tutorial.js?v=1.6.1"></script>
-    <script src="./app.js?v=1.6.1"></script>
+    <script src="./tutorial-api.js?v=1.6.2"></script>
+    <script src="./tutorial.js?v=1.6.2"></script>
+    <script src="./app.js?v=1.6.2"></script>
   </body>
 </html>

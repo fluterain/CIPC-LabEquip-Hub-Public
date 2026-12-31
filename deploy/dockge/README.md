@@ -1,4 +1,4 @@
-# 实验室资源平台 v1.6.1 部署与数据库迁移教程
+# 实验室管理平台 v1.6.2 部署与数据库迁移教程
 
 适用于把旧系统迁到一台已有 Docker Compose 和 Dockge 的 Ubuntu 22.04 服务器。切换后，师生在实验室 Wi-Fi 打开 `http://服务器固定内网IP:5255`，用原账号登录。原系统的网页端口为 `8080`。以下命令使用 Bash。
 
@@ -13,7 +13,7 @@
 
 ## 1. 新机 · 准备文件与网络
 
-准备同一套 `cipc-labequip-dockge-v1.6.1-*.tar.gz` 部署包与同名 `.tar.gz.sha256` 校验文件。新版包内的 `db-transfer.py` 可以单独复制到旧机。使用先前的包时，把单独收到的脚本放到两台主机。脚本只使用 Python 3 标准库。
+准备同一套 `cipc-labequip-dockge-v1.6.2-*.tar.gz` 部署包与同名 `.tar.gz.sha256` 校验文件。新版包内的 `db-transfer.py` 可以单独复制到旧机。使用先前的包时，把单独收到的脚本放到两台主机。脚本只使用 Python 3 标准库。
 
 若新机只有 Ubuntu，可查阅官方安装页。纸质版可按网址访问。
 
@@ -62,7 +62,7 @@ install -d -m 0700 "$HOME/cipc-transfer"
   set -eu
   cd "$HOME/cipc-install"
   shopt -s nullglob
-  bundles=(cipc-labequip-dockge-v1.6.1-*.tar.gz)
+  bundles=(cipc-labequip-dockge-v1.6.2-*.tar.gz)
   [[ ${#bundles[@]} -eq 1 ]] || { echo '请在 cipc-install 中只放一套本次部署包'; exit 1; }
   bundle=${bundles[0]}
   sha256sum -c "$bundle.sha256"
@@ -275,7 +275,7 @@ sudo docker compose exec -T api node scripts/operations-check.mjs --api http://1
 sudo docker compose exec -T api node scripts/restore-drill.mjs --backup /backups/实际备份文件名.sqlite
 ```
 
-将来换机也可以再次使用 `db-transfer.py export` 导出当时的整库 ZIP。Dockge 管理栈的生命周期；更新前务必在短维护窗口内先完成本次 SQLite 一致性备份并保留本站的 `.env`、`compose.yaml`、`nginx.conf.template` 与独立数据目录。日常小版本代码升级可使用 `scripts/upgrade-dockge.sh`（详见 `docs/TEACHER_UPGRADE_GUIDE_v1.6.1.md`），脚本仅替换 `./runtime` 并在失败时自动回滚并核验旧版，绝不会用旧备份自动覆盖现行生产库；如遇“自动恢复失败”或断电/`kill -9` 中断，重跑可能因残留 `.upgrade-dockge.lock`（退出码 `75`）或 `.upgrade-dockge-state`（退出码 `1`）中止：请先确认无运行中的升级进程、保留现场及 `/var/lib/cipc-labequip-dockge/data/`，若存在 `.upgrade-dockge-state` 则按手册“断电/中断现场恢复”先停 `web api`、严格校验后恢复 `prevRuntime` 至 `runtime`、执行 `docker compose up -d --force-recreate api web` 并核验健康接口与运行版本号后，再清理状态文件与锁目录（若仅残留锁目录且无状态文件，核验当前版本与健康接口正常后仅清理 `.upgrade-dockge.lock`）。此部署关闭了依赖宿主机 systemd 的网页一键升级。
+将来换机也可以再次使用 `db-transfer.py export` 导出当时的整库 ZIP。Dockge 管理栈的生命周期；更新前务必在短维护窗口内先完成本次 SQLite 一致性备份并保留本站的 `.env`、`compose.yaml`、`nginx.conf.template` 与独立数据目录。日常小版本代码升级可使用 `scripts/upgrade-dockge.sh`（详见 `docs/TEACHER_UPGRADE_GUIDE_v1.6.2.md`），脚本仅替换 `./runtime` 并在失败时自动回滚并核验旧版，绝不会用旧备份自动覆盖现行生产库；如遇“自动恢复失败”或断电/`kill -9` 中断，重跑可能因残留 `.upgrade-dockge.lock`（退出码 `75`）或 `.upgrade-dockge-state`（退出码 `1`）中止：请先确认无运行中的升级进程、保留现场及 `/var/lib/cipc-labequip-dockge/data/`，若存在 `.upgrade-dockge-state` 则按手册“断电/中断现场恢复”先停 `web api`、严格校验后恢复 `prevRuntime` 至 `runtime`、执行 `docker compose up -d --force-recreate api web` 并核验健康接口与运行版本号后，再清理状态文件与锁目录（若仅残留锁目录且无状态文件，核验当前版本与健康接口正常后仅清理 `.upgrade-dockge.lock`）。此部署关闭了依赖宿主机 systemd 的网页一键升级。
 
 ## 7. 遇到问题时
 

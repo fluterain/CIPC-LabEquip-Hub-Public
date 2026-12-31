@@ -23,6 +23,7 @@ test("calendar offers overview, month, and resource modes", () => {
 });
 
 test("sidebar follows workflow order and separates resources from administration", () => {
+  const cockpit = html.indexOf('data-view="cockpit"');
   const overview = html.indexOf('data-view="overview"');
   const equipBooking = html.indexOf('data-view="equipment-booking"');
   const rooms = html.indexOf('data-view="meeting-rooms"');
@@ -31,12 +32,19 @@ test("sidebar follows workflow order and separates resources from administration
   const equipment = html.indexOf('data-view="equipment"');
   const maintenance = html.indexOf('data-view="maintenance"');
   const records = html.indexOf('data-view="records"');
+  const attendance = html.indexOf('data-view="attendance"');
   const members = html.indexOf('data-view="members"');
   const audit = html.indexOf('data-view="audit"');
-  assert.ok(overview < equipBooking && equipBooking < rooms && rooms < calendar && calendar < mine);
+  assert.ok(cockpit >= 0 && cockpit < overview && overview < equipBooking && equipBooking < rooms && rooms < calendar && calendar < mine);
   assert.ok(mine < equipment && equipment < maintenance && maintenance < records);
-  assert.ok(records < members && members < audit);
+  assert.ok(records < attendance && attendance < members && members < audit);
   assert.match(html, /<span class="nav-label">资源与业务<\/span>/);
+  assert.match(html, /<title>实验室管理平台<\/title>/);
+  assert.match(html, /class="brand-lockup"[\s\S]*?<strong>实验室管理平台<\/strong>/);
+  assert.doesNotMatch(html, /实验室资源平台/);
+  assert.match(html, /class="nav-item active" data-view="cockpit"/);
+  assert.match(html, /class="workspace-view active" id="cockpit-view"/);
+  assert.doesNotMatch(html, /class="workspace-view active" id="overview-view"/);
 });
 
 test("Chinese typography and dashboard empty state use explicit styles", () => {

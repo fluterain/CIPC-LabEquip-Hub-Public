@@ -623,7 +623,7 @@ export function startServer({
   const service = createService(database);
   const updateManager = process.env.UPDATE_ENABLED === "true" ? createUpdateManager({
     repository: process.env.UPDATE_REPOSITORY,
-    currentVersion: resolveAppVersion(process.env.APP_VERSION || "1.6.1"),
+    currentVersion: resolveAppVersion(process.env.APP_VERSION || "1.6.2"),
     requestFile: process.env.UPDATE_REQUEST_FILE || "/var/lib/cipc-labequip/data/upgrade/request.json",
     statusFile: process.env.UPDATE_STATUS_FILE || "/var/lib/cipc-labequip/data/upgrade/status.json"
   }) : null;
@@ -635,7 +635,7 @@ export function startServer({
     updateManager
   });
   server.listen(port, "127.0.0.1", () => {
-    console.log(`Laboratory Resource Hub API: http://localhost:${port}`);
+    console.log(`Laboratory Management Hub API: http://localhost:${port}`);
     console.log(`SQLite data: ${dataFile}`);
   });
 
