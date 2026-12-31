@@ -1,4 +1,4 @@
-# 实验室管理平台 v1.6.2 部署与数据库迁移教程
+# 实验室管理平台 v1.6.3 部署与数据库迁移教程
 
 适用于把旧系统迁到一台已有 Docker Compose 和 Dockge 的 Ubuntu 22.04 服务器。切换后，师生在实验室 Wi-Fi 打开 `http://服务器固定内网IP:5255`，用原账号登录。原系统的网页端口为 `8080`。以下命令使用 Bash。
 
@@ -13,7 +13,7 @@
 
 ## 1. 新机 · 准备文件与网络
 
-准备同一套 `cipc-labequip-dockge-v1.6.2-*.tar.gz` 部署包与同名 `.tar.gz.sha256` 校验文件。新版包内的 `db-transfer.py` 可以单独复制到旧机。使用先前的包时，把单独收到的脚本放到两台主机。脚本只使用 Python 3 标准库。
+准备同一套 `cipc-labequip-dockge-v1.6.3-*.tar.gz` 部署包与同名 `.tar.gz.sha256` 校验文件。新版包内的 `db-transfer.py` 可以单独复制到旧机。使用先前的包时，把单独收到的脚本放到两台主机。脚本只使用 Python 3 标准库。
 
 若新机只有 Ubuntu，可查阅官方安装页。纸质版可按网址访问。
 
@@ -62,7 +62,7 @@ install -d -m 0700 "$HOME/cipc-transfer"
   set -eu
   cd "$HOME/cipc-install"
   shopt -s nullglob
-  bundles=(cipc-labequip-dockge-v1.6.2-*.tar.gz)
+  bundles=(cipc-labequip-dockge-v1.6.3-*.tar.gz)
   [[ ${#bundles[@]} -eq 1 ]] || { echo '请在 cipc-install 中只放一套本次部署包'; exit 1; }
   bundle=${bundles[0]}
   sha256sum -c "$bundle.sha256"

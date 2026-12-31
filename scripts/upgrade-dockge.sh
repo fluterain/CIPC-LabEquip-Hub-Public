@@ -9,7 +9,7 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 用法：
-  sudo bash scripts/upgrade-dockge.sh <版本号，例如 v1.6.2> [选项]
+  sudo bash scripts/upgrade-dockge.sh <版本号，例如 v1.6.3> [选项]
 
 选项：
   --allow-stopped-api   仅当确认 api 容器本就处于停止状态且需离线备份升级时显式指定
@@ -63,7 +63,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "$VERSION" ]] || [[ ! "$VERSION" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-  echo "请指定有效的正式版本号，例如：sudo bash scripts/upgrade-dockge.sh v1.6.2" >&2
+  echo "请指定有效的正式版本号，例如：sudo bash scripts/upgrade-dockge.sh v1.6.3" >&2
   exit 2
 fi
 

@@ -38,7 +38,7 @@ pnpm check
 不要直接使用会变化的开发分支。正式标签发布后执行；在标签尚未创建时，先使用老师指定的验收分支：
 
 ```bash
-git clone --branch v1.6.2 --depth 1 https://github.com/fluterain/CIPC-LabEquip-Hub-Public.git /opt/cipc-labequip/source
+git clone --branch v1.6.3 --depth 1 https://github.com/fluterain/CIPC-LabEquip-Hub-Public.git /opt/cipc-labequip/source
 sudo mkdir -p /opt/cipc-labequip/current
 sudo rsync -a --delete /opt/cipc-labequip/source/ /opt/cipc-labequip/current/
 cd /opt/cipc-labequip/current

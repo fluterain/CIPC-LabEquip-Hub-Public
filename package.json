@@ -1,6 +1,6 @@
 {
   "name": "cipc-labequip-hub",
-  "version": "1.6.2",
+  "version": "1.6.3",
   "private": true,
   "description": "Laboratory Management & Equipment Sharing Platform",
   "packageManager": "pnpm@11.9.0",

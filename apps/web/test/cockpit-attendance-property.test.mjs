@@ -25,6 +25,7 @@ test("cockpit, attendance, and equipment-booking views are wired for all roles",
   assert.match(css, /\.cockpit-stage\s*\{/);
   assert.match(css, /body\.cockpit-fullscreen \.sidebar/);
   assert.match(css, /\.dual-upload-grid\s*\{/);
+  assert.match(css, /\.compact-date\s*\{\s*display:\s*inline-flex;\s*align-items:\s*center;/);
 });
 
 test("attendance dual-door import and role-scoped controls preserve accessible contracts", () => {

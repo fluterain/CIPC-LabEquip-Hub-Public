@@ -4283,10 +4283,11 @@ button:disabled {
 .room-status { display: inline-flex; width: max-content; margin-top: 7px; padding: 3px 7px; border-radius: 99px; font-size: 8px; font-weight: 700; }
 .room-status.active { color: #2b775b; background: #eaf7f0; }
 .room-status.inactive { color: #727b87; background: #eceff2; }
-.audit-toolbar { display: grid; grid-template-columns: minmax(220px, 1fr) 160px 145px 145px auto auto; gap: 10px; align-items: end; padding: 16px; border-bottom: 1px solid var(--line); }
+.audit-toolbar { display: grid; grid-template-columns: minmax(200px, 1fr) 160px auto auto auto auto; gap: 10px; align-items: center; padding: 16px; border-bottom: 1px solid var(--line); }
 .audit-toolbar .search-box { width: 100%; }
-.compact-date { display: grid; gap: 5px; color: #7f8996; font-size: 9px; }
-.compact-date input { min-height: 36px; padding: 0 9px; border: 1px solid var(--line); border-radius: 5px; background: #fff; }
+.compact-date { display: inline-flex; align-items: center; gap: 6px; color: #64707d; font-size: 12px; font-weight: 500; white-space: nowrap; }
+.compact-date span { flex: none; }
+.compact-date input { height: 34px; min-height: 34px; padding: 0 9px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--ink); font-size: 12px; }
 .list-pagination { display: flex; justify-content: center; align-items: center; gap: 12px; padding: 14px; border-top: 1px solid var(--line); color: #75808e; font-size: 10px; }
 @media (max-width: 1350px) {
   .month-calendar-layout {
@@ -4319,6 +4320,9 @@ button:disabled {
 @media (max-width: 760px) {
   .page-heading-actions { width: 100%; flex-direction: column; align-items: stretch; }
   .audit-toolbar { grid-template-columns: 1fr; }
+  .audit-toolbar .compact-date { display: flex; width: 100%; }
+  .attendance-toolbar .compact-date { flex: 1 1 150px; }
+  .compact-date input { flex: 1; min-width: 0; }
   .room-card-actions { width: 100%; justify-content: flex-end; }
   .calendar-page-actions {
     justify-content: space-between;
